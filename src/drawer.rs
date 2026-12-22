@@ -1,6 +1,6 @@
 //! The drawer, the areas drawn on it, and the pieces they are printed as.
 use crate::{bin, bits, long_tools, sockets, wrenches};
-use crate::shape::Block;
+use crate::shape::{Block, Magnet};
 use case_studio::tray::{touching, Shape, Square};
 use serde::{Deserialize, Serialize};
 
@@ -14,8 +14,14 @@ pub struct Drawer {
     /// Between pieces, and round the outside.
     pub gap: f64, pub edge: f64,
     pub bin_h: f64, pub wall: f64,
+    /// Inside corners and floor edges of bins.
+    pub round: f64,
     /// Added to every hole and slot, and taken off every post.
     pub loose: f64,
+    /// Magnets sealed into the base of every piece: across, thick, and the most for each piece.
+    pub magnets: bool, pub mag_w: f64, pub mag_t: f64, pub mag_n: usize,
+    /// Show lengths in inches. Everything is kept in mm.
+    pub inches: bool,
     pub areas: Vec<Area>,
 }
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -41,7 +47,7 @@ impl What {
 }
 impl Default for Drawer {
     fn default() -> Self {
-        Drawer { w: 560.0, d: 370.0, h: 70.0, bed: [256.0, 256.0], square: 40.0, gap: 0.5, edge: 1.0, bin_h: 40.0, wall: 1.2, loose: 0.3, areas: Vec::new() }
+        Drawer { w: 560.0, d: 370.0, h: 70.0, bed: [256.0, 256.0], square: 40.0, gap: 0.5, edge: 1.0, bin_h: 40.0, wall: 1.2, round: 8.0, loose: 0.3, magnets: false, mag_w: 6.0, mag_t: 2.0, mag_n: 4, inches: false, areas: Vec::new() }
     }
 }
 
@@ -90,7 +96,42 @@ pub fn share(n: i64, k: i64) -> Vec<(i64, i64)> {
     (0..k).map(|i| (n * i / k, n * (i + 1) / k - n * i / k)).collect()
 }
 
+pub const INCH: f64 = 25.4;
+/// A number without needless zeros: 22.063, 40, 0.3.
+pub fn short(x: f64, digits: usize) -> String {
+    let t = format!("{x:.digits$}");
+    if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').to_string() } else { t }
+}
+/// A typed length in the units on screen. Takes fractions, and a unit of its own: 22 1/16, 1-1/2", 560 mm.
+pub fn typed(text: &str, inches: bool) -> Option<f64> {
+    let t = text.trim().to_lowercase().replace(',', ".");
+    let mut unit = if inches { INCH } else { 1.0 };
+    let mut t = t.as_str();
+    for (end, mm) in [("mm", 1.0), ("cm", 10.0), ("inches", INCH), ("inch", INCH), ("in", INCH), ("\"", INCH), ("″", INCH)] {
+        if let Some(rest) = t.strip_suffix(end) { (t, unit) = (rest.trim(), mm); break; }
+    }
+    let frac = |f: &str| -> Option<f64> {
+        let (a, b) = f.split_once('/')?;
+        let (a, b): (f64, f64) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+        (b > 0.0 && a >= 0.0).then(|| a / b)
+    };
+    let x = if t.contains('/') {
+        match t.split_once([' ', '-']) {
+            Some((whole, f)) if !whole.contains('/') => whole.parse::<f64>().ok()? + frac(f)?,
+            _ => frac(t)?,
+        }
+    } else { t.parse().ok()? };
+    x.is_finite().then(|| x * unit / if inches { INCH } else { 1.0 })
+}
+
 impl Drawer {
+    pub fn unit(&self) -> &'static str { if self.inches { "in" } else { "mm" } }
+    /// A length in the units on screen, without the unit.
+    pub fn show(&self, mm: f64) -> String { if self.inches { short(mm / INCH, 2) } else { short(mm, 1) } }
+    /// The same for a small one, like a gap: 0.012 in.
+    pub fn fine(&self, mm: f64) -> String { if self.inches { format!("{} in", short(mm / INCH, 3)) } else { format!("{} mm", short(mm, 2)) } }
+    pub fn long(&self, mm: f64) -> String { format!("{} {}", self.show(mm), self.unit()) }
+    pub fn magnet(&self) -> Option<Magnet> { self.magnets.then(|| Magnet::new(self.mag_w, self.mag_t, self.loose, self.mag_n)) }
     pub fn cols(&self) -> i64 { ((self.room_w() / self.square).round() as i64).max(1) }
     pub fn rows(&self) -> i64 { ((self.room_d() / self.square).round() as i64).max(1) }
     // The plan reaches half a gap past the edge clearance, so the outer pieces end right on it.
@@ -146,6 +187,9 @@ impl Drawer {
             What::Long(l) => long_tools::make(self, e, l),
             What::Bits(b) => bits::make(self, e, b),
         };
+        if self.magnets && m.warn.is_none() && m.pieces.iter().any(|p| p.make.magnets().is_empty()) {
+            m.warn = Some("A piece here is too small for this magnet, so it has none.".into());
+        }
         let top = m.pieces.iter().map(|p| p.top).fold(0.0, f64::max);
         if top > self.h + 0.01 {
             let tip = match &a.what {
@@ -155,7 +199,7 @@ impl Drawer {
                 What::Bits(b) if b.kind == 1 && !b.lying => " Turn on “Lay them down”.",
                 _ => " Leave out the biggest.",
             };
-            m.warn = Some(format!("Too tall: this needs {:.0} mm and the drawer is {:.0} mm high.{tip}", top.ceil(), self.h));
+            m.warn = Some(format!("Too tall: this needs {} and the drawer is {} high.{tip}", self.long(if self.inches { top } else { top.ceil() }), self.long(self.h)));
         }
         m
     }
@@ -168,7 +212,9 @@ impl Drawer {
         ok(&mut self.w, 80.0, 1500.0, base.w); ok(&mut self.d, 80.0, 1000.0, base.d); ok(&mut self.h, 20.0, 400.0, base.h);
         for i in 0..2 { ok(&mut self.bed[i], 120.0, 1000.0, 256.0); }
         ok(&mut self.square, 20.0, 80.0, base.square); ok(&mut self.gap, 0.0, 3.0, base.gap); ok(&mut self.edge, 0.0, 10.0, base.edge);
-        ok(&mut self.bin_h, 15.0, 200.0, base.bin_h); ok(&mut self.wall, 0.8, 4.0, base.wall); ok(&mut self.loose, 0.0, 1.0, base.loose);
+        ok(&mut self.bin_h, 15.0, 200.0, base.bin_h); ok(&mut self.wall, 0.8, 4.0, base.wall); ok(&mut self.round, 2.0, 20.0, base.round); ok(&mut self.loose, 0.0, 1.0, base.loose);
+        ok(&mut self.mag_w, 3.0, 20.0, base.mag_w); ok(&mut self.mag_t, 1.0, 5.0, base.mag_t);
+        self.mag_n = if self.mag_n == 2 { 2 } else { 4 };
         let mut seen: Vec<Square> = Vec::new();
         for a in &mut self.areas {
             a.cells.retain(|q| (0..200).contains(&q.0) && (0..200).contains(&q.1) && !seen.contains(q) && { seen.push(*q); true });

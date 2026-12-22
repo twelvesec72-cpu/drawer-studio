@@ -328,3 +328,129 @@ fn close_ups() {
         }
     }
 }
+
+/// Types into the number box beside a label.
+fn enter(h: &mut H, label: &str, text: &str) {
+    let p = h.get_by_role_and_label(Role::SpinButton, label).rect().center();
+    h.hover_at(p);
+    h.drag_at(p);
+    h.drop_at(p);
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    settle(h);
+}
+#[test]
+fn inches() {
+    let dir = std::env::temp_dir().join(format!("ds-inch-{}", std::process::id()));
+    let mut h = start(Some(dir.clone()), [1440.0, 1800.0]);
+    for s in ["Drawer & printer", "Fit & bins"] { click(&mut h, Role::DisclosureTriangle, s); }
+    h.state_mut().sel = Some(1);
+    settle(&mut h);
+    let was = h.state().d.clone();
+    // Looking at it in inches, and back, moves nothing.
+    click(&mut h, Role::Button, "Inches");
+    let r = h.state().d.room(ends(&h.state().d.areas[1].cells));
+    assert!(seen(&h, &format!("{:.2} × {:.2} in", r.w / 25.4, r.d / 25.4)), "sizes are not in inches");
+    shot(&mut h, "inches");
+    assert_eq!(h.state().d, Drawer { inches: true, ..was.clone() });
+    pause(&mut h);
+    h.state_mut().undo();
+    assert_eq!(h.state().d, Drawer { inches: true, ..was.clone() }, "changing units is not a step to undo");
+    // Fractions, and other units.
+    enter(&mut h, "Inside width", "22 1/2");
+    assert_eq!(h.state().d.w, 571.5);
+    enter(&mut h, "Inside depth, front to back", "400 mm");
+    assert_eq!(h.state().d.d, 400.0);
+    enter(&mut h, "Usable height", "nonsense");
+    assert_eq!(h.state().d.h, was.h);
+    enter(&mut h, "Inside width", "9999");
+    assert_eq!(h.state().d.w, 1500.0);
+    pause(&mut h);
+    h.state_mut().undo();
+    settle(&mut h);
+    assert!(h.state().d.inches);
+    // Messages use them too.
+    h.state_mut().d.h = 25.4;
+    settle(&mut h);
+    assert!(h.query_by_label_contains("the drawer is 1 in high").is_some());
+    let now = h.state().d.clone();
+    eframe::App::on_exit(h.state_mut());
+    drop(h);
+    let mut h = start(Some(dir.clone()), [1440.0, 920.0]);
+    assert_eq!(h.state().d, now, "the units are remembered");
+    click(&mut h, Role::Button, "mm");
+    assert_eq!(h.state().d, Drawer { inches: false, ..now });
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn typed_lengths() {
+    for (t, inches, want) in [("22", true, Some(22.0)), ("22 1/16", true, Some(22.0625)), ("22-1/16\"", true, Some(22.0625)), ("3/8", true, Some(0.375)), ("25.4mm", true, Some(1.0)), ("2 in", false, Some(50.8)),
+        ("1 1/2 in", false, Some(38.1)), ("40,5", false, Some(40.5)), ("5 cm", false, Some(50.0)), ("1/0", true, None), ("", true, None), ("two", false, None), ("1/2/3", true, None)] {
+        match (typed(t, inches), want) { (Some(a), Some(b)) => assert!((a - b).abs() < 1e-9, "{t}: {a}"), (a, b) => assert_eq!(a, b, "{t}") }
+    }
+}
+/// The print list and file name follow the units; the STLs stay in mm.
+#[test]
+fn inch_print_list() {
+    let mm = Drawer { areas: Drawer::example().areas[..2].to_vec(), ..Default::default() };
+    let read = |d: &Drawer| {
+        let (name, data) = drawer_studio::export::download(d, None).unwrap();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
+        let files: Vec<Vec<u8>> = (0..z.len()).map(|i| { let mut b = Vec::new(); std::io::Read::read_to_end(&mut z.by_index(i).unwrap(), &mut b).unwrap(); b }).collect();
+        (name, files)
+    };
+    let (a, b) = (read(&mm), read(&Drawer { inches: true, ..mm.clone() }));
+    assert_eq!((a.0.as_str(), b.0.as_str()), ("drawer_560x370.zip", "drawer_22.05x14.57in.zip"));
+    assert!(String::from_utf8_lossy(&a.1[0]).contains("Size, mm") && String::from_utf8_lossy(&b.1[0]).contains("Size, in"));
+    assert_eq!(a.1[1..3], b.1[1..3]);
+}
+
+#[test]
+fn magnets() {
+    let mut h = start(None, [1440.0, 1300.0]);
+    click(&mut h, Role::DisclosureTriangle, "Magnets");
+    assert!(!seen(&h, "Magnet diameter"), "its options wait until it is on");
+    click(&mut h, Role::CheckBox, "Magnets in the bases");
+    assert!(h.state().d.magnets && h.query_by_label_contains("Pause the print at 2.8 mm").is_some());
+    assert!(h.query_by_label_contains("Magnets: 48").is_some());
+    enter(&mut h, "Magnet diameter", "8");
+    enter(&mut h, "Magnet thickness", "3");
+    assert!(h.query_by_label_contains("Pause the print at 3.8 mm").is_some());
+    shot(&mut h, "magnets");
+    click(&mut h, Role::Button, "2");
+    assert!(h.query_by_label_contains("Magnets: 24").is_some());
+    no_error(&h);
+    let (_, zip) = drawer_studio::export::download(&h.state().d, None).unwrap();
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).unwrap();
+        let (name, mut b) = (f.name().unwrap().to_string(), Vec::new());
+        std::io::Read::read_to_end(&mut f, &mut b).unwrap();
+        if name.ends_with(".stl") { stl(&name, &b); }
+        if name.ends_with(".txt") {
+            let t = String::from_utf8(b).unwrap();
+            println!("{t}");
+            assert!(t.contains("MAGNETS: 24 needed") && t.contains("add a pause at 3.8 mm"));
+        }
+    }
+    // An L keeps its magnets in its own corners.
+    h.state_mut().d.areas = vec![Area { cells: vec![(0, 0), (1, 0), (2, 0), (0, 1), (0, 2)], what: What::new(0) }];
+    h.state_mut().d.mag_n = 4;
+    settle(&mut h);
+    h.state_mut().viewer.fit();
+    h.run_steps(3);
+    shot(&mut h, "magnets-l");
+    // Bins close up, for looking at.
+    for (n, w, cells, across) in [("bin-a", 160.0, vec![(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)], 2), ("bin-b", 160.0, vec![(0, 0), (1, 0), (2, 0), (0, 1), (0, 2)], 1)] {
+        h.state_mut().d = Drawer { w, d: 122.0, magnets: true, areas: vec![Area { cells, what: What::Bin(Bin { across, label: "M3, M4".into(), ..Default::default() }) }], ..Default::default() };
+        settle(&mut h);
+        h.state_mut().viewer.phi = 0.9;
+        h.state_mut().viewer.fit();
+        h.run_steps(3);
+        shot(&mut h, n);
+    }
+}

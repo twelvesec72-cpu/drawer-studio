@@ -1,41 +1,149 @@
-# Drawer Studio
+<h1 align="center">Drawer Studio</h1>
 
-Fills a tool drawer with 3D-printed bins and tool holders. Enter the drawer's size, draw areas on a plan, choose what goes in each, and download the STLs. Windows, one file, nothing to install.
+<p align="center">
+  <b>Turn a messy tool drawer into 3D-printed bins and holders that fit it exactly.</b><br>
+  Runs on your own PC. No account, no cloud, no CAD skills.
+</p>
 
-![The example drawer](docs/window.png)
+![A red tool drawer filled with printed holders for wrenches, sockets, bits and screwdrivers, and labelled bins](docs/hero.jpg)
 
-## How to use it
-
-1. **Drawer & printer:** inside width, depth and usable height, and your printer's bed.
-2. **Layout:** drag over empty squares to make an area. Click one to choose it, drag out of it to grow it, right-click a square to take it out. Bins can be an L or a T; holders are rectangles.
-3. **What goes here:** pick one of the kinds below.
-4. **Download:** one area, or a zip with every STL and a print list. Equal pieces are saved once, with a count.
-
-Print the small set under **Fit & bins > Save test prints** first. If a post or slot is too tight or too loose, change **Looseness**.
-
-| Area | What you get |
+| | |
 | --- | --- |
-| Bin | Dividers, a curved front for scooping, a label ledge |
-| Sockets | Posts for 1/4, 3/8 and 1/2 inch drive, or troughs for lying down |
-| Wrenches | Slots on edge, or channels for lying flat |
-| Long tools | Cradles for screwdrivers with alternating handles; slots for pliers |
-| Bits and keys | Holes for 1/4 inch bits, drills and hex keys; troughs for drills |
+| **Fits your drawer** | Enter its size and draw the layout on a plan |
+| **Bins in any shape** | Rounded inside, with dividers and labels |
+| **Holders for real tools** | Sockets, wrenches, screwdrivers, pliers, bits, drills and hex keys |
+| **Hidden magnets** | Sealed into the bases, so nothing slides |
+| **Fits your printer** | Anything bigger than the bed is split for you |
+| **mm or inches** | Type `560 mm`, `3/8 in` or `22 1/16` |
 
-- An area marked **!** has a problem, such as tools too tall for the drawer or too many for the space. Choose it to see which.
-- Anything bigger than the bed is split. Holders for long tools are joined by dovetails; bins become separate bins.
-- Every piece prints without supports.
+**[Get started](#get-started)** · **[Printing](#printing)** · **[How it works](#how-it-works)**
 
-## Tool sizes
+## Draw it, fill it, print it
 
-Socket widths are the largest ISO 2725-1:2017 allows, and hex keys follow DIN ISO 2936. Drills are the usual jobber lengths. Wrenches and pliers differ by brand, so those places are typical sizes: check your biggest one first.
+![Drawer Studio with the drawer plan on the left and the filled drawer in 3D on the right](docs/window.png)
 
-## Building it
+1. **Measure** the inside of the drawer, and enter your printer's bed size.
+2. **Drag** across the plan to make an area. Drag out of an area to make it bigger, or right-click a square to take it out.
+3. **Choose** what goes there. The 3D view follows, tools included.
+4. **Download** one area, or everything as a zip with a print list.
 
-Needs Rust, CMake and the Visual Studio build tools, and Case Studio's code beside it at `../containers`.
+An area marked **!** has a problem, such as tools too tall for the drawer to close. Click it
+to see what is wrong.
+
+## Bins that are easy to empty
+
+<table>
+<tr>
+<td width="55%"><img src="docs/bins.jpg" alt="Labelled bins packed together, one of them L-shaped"></td>
+<td><b>No sharp corners inside.</b><br><br>The floor curves up into every wall and divider, so screws slide out instead of getting stuck. You set the radius.<br><br>Bins can be rectangles, L or T shapes. Add dividers, a curved scoop at the front, and a label for each compartment.</td>
+</tr>
+</table>
+
+## A place for every tool
+
+<table>
+<tr>
+<td width="50%"><img src="docs/sockets.jpg" alt="Sockets standing on labelled posts, and deep sockets lying in troughs"></td>
+<td width="50%"><img src="docs/wrenches.jpg" alt="Seven combination wrenches on edge in a labelled rack"></td>
+</tr>
+<tr>
+<td><b>Sockets.</b> On posts, or lying down when the drawer is shallow. 1/4, 3/8 and 1/2 inch drive.</td>
+<td><b>Wrenches.</b> On edge to save room, or lying flat.</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/long.jpg" alt="Five screwdrivers in cradles, with handles at alternate ends"></td>
+<td width="50%"><img src="docs/bits.jpg" alt="Holders for screwdriver bits, drills and hex keys"></td>
+</tr>
+<tr>
+<td><b>Screwdrivers and pliers.</b> Screwdriver handles alternate, so more fit side by side.</td>
+<td><b>Bits, drills and hex keys.</b> Drills can stand or lie down.</td>
+</tr>
+</table>
+
+Pick sizes from the lists, in metric or inch. Sockets, wrenches, drills and hex keys get
+their size marked beside them.
+
+## Magnets that hold it all still
+
+![A print paused with open pockets, the magnets dropped in, and the finished bin cut away to show a magnet sealed in its floor](docs/magnet.jpg)
+
+Switch on **Magnets in the bases** and enter the size of your magnets. Every piece big enough
+gets sealed pockets near its corners, and the app tells you how many magnets you need and the
+height to pause the print at.
+
+1. In your slicer, add a pause at that height.
+2. When the print pauses, drop the magnets in. A dot of glue keeps them from jumping up to the nozzle.
+3. Carry on. The next layers close over them.
+
+Magnets hold only in a steel drawer.
+
+## Get started
+
+### Download for Windows
+
+**[Download DrawerStudio.exe](https://github.com/twelvesec72-cpu/drawer-studio/releases/latest/download/DrawerStudio.exe)**
+and open it. That one file is the whole app; there is nothing to install.
+
+Windows may say the publisher is unknown, because the app isn't signed. If so, choose
+**More info**, then **Run anyway**.
+
+It needs 64-bit Windows 10 or 11. Your drawer is kept in `%LOCALAPPDATA%\DrawerStudio`;
+delete that folder to start fresh. **Save as** keeps as many drawers as you like.
+
+### Build it yourself
+
+You need [Rust](https://rustup.rs), CMake, and Visual Studio Build Tools with the C++
+workload. Drawer Studio shares code with
+[Case Studio](https://github.com/twelvesec72-cpu/case-studio), which has to sit beside it in a
+folder named `containers`:
+
+```
+git clone https://github.com/twelvesec72-cpu/case-studio.git containers
+git clone https://github.com/twelvesec72-cpu/drawer-studio.git drawers
+cd drawers
+cargo build --release
+```
+
+This makes `target\release\DrawerStudio.exe`.
+
+## Printing
+
+> **Print the test set first.** The fits have been checked on the computer but not yet on
+> a printer. **Fit & bins > Save test prints** gives you a small post, slot, hole and
+> joint to try. If one is too tight or too loose, change **Looseness**.
+
+| Piece | Tips |
+| --- | --- |
+| Everything | No supports. The files are already the right way up. |
+| Equal pieces | Saved once. The print list says how many to print. |
+| Long tool holders | Split to fit the bed, with dovetails to join them. |
+| Big bins | Split into separate bins. |
+| Magnets | Pause heights are for 0.2 mm layers. The print list explains others. |
+
+**Check your biggest tool first.** Socket widths are the largest that ISO 2725-1:2017 allows,
+and hex keys follow DIN ISO 2936. Wrenches, screwdrivers and pliers differ by brand, so those
+start from typical sizes.
+
+## How it works
+
+| Folder or file | What it does |
+| --- | --- |
+| `src/drawer.rs` | The drawer, its areas, and splitting to fit the bed |
+| `src/bin.rs`, `src/sockets.rs`, `src/wrenches.rs`, `src/long_tools.rs`, `src/bits.rs` | One kind of piece each |
+| `src/sizes.rs` | How big the tools are, and where the numbers come from |
+| `src/app.rs` | The window |
+| `tests/` | Random drawers, a stand-in for every tool, and clicks through the window |
+
+Solid geometry is done by [Manifold](https://github.com/elalish/manifold). To run the checks:
 
 ```
 cargo test --profile fast
-python release.py
 ```
 
-MIT licence. `assets/licences.txt` lists everything built in.
+<sub>The pictures of drawers and holders are 3D renders of the app's own models. The tools, the
+magnets and the red drawer are stand-ins.</sub>
+
+## License
+
+[MIT](LICENSE). The app has other open-source libraries and the Liberation fonts built in.
+Their licenses are listed under **Licences** in the app.

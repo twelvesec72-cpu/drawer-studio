@@ -57,11 +57,13 @@ pub fn lay(d: &Drawer, e: [i64; 4], h: f64, joined: bool, items: &dyn Fn(f64) ->
             let spots = flow(&sizes, w, l);
             for (i, p) in wait.iter().zip(&spots) { put(&mut b, *i, &all[*i], [p[0] + RIM, p[1] + RIM]); }
             wait.drain(..spots.len());
-            let top = b.tools.iter().chain(&b.adds).map(Prim::top).fold(h, f64::max);
+            if let Some(m) = d.magnet() { b.make_room(m); }
+            let top = b.tools.iter().chain(&b.adds).map(Prim::top).fold(b.h, f64::max);
             for k in 0..*slices {
                 let mut b = b.clone();
                 let at = |k: usize| s[1] * k as f64 / *slices as f64;
                 if *slices > 1 { b.slice = Some(Slice { from: at(k), to: at(k + 1), first: k == 0, last: k + 1 == *slices }); }
+                b.place_magnets();
                 made.pieces.push(Piece { make: Make::Block(b), at: room.at, turned: turned.then_some(s[1]), top });
             }
         }

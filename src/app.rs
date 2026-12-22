@@ -1,6 +1,6 @@
 //! The window: the drawer's plan and its options on the left, the drawer on the right.
 use crate::bits::Bits;
-use crate::drawer::{connected, ends, is_rect, Area, Drawer, What};
+use crate::drawer::{connected, ends, is_rect, short, typed, Area, Drawer, What, INCH};
 use crate::long_tools::Long;
 use crate::worker::{Done, Preview, Which, Worker};
 use crate::{rack::names, settings, sizes};
@@ -25,7 +25,7 @@ pub struct App {
     folder: Option<PathBuf>,
     /// Tests: save here without asking.
     pub save_to: Option<PathBuf>,
-    open: [bool; 2],
+    open: [bool; 3],
     // The plan
     pub sel: Option<usize>,
     from: Option<Square>,
@@ -49,18 +49,32 @@ pub struct App {
 }
 
 fn head(ui: &mut Ui, text: &str) -> egui::Response { ui.label(RichText::new(text).font(bold(13.5))) }
-/// A labelled number, with a slider.
-fn number(ui: &mut Ui, text: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, step: f64, unit: &str) {
+/// What a number counts: things, or a length kept in mm and shown in mm or inches.
+#[derive(Clone, Copy)]
+enum Unit { Count, Length { inches: bool } }
+/// A labelled number, with a slider. It is only written to when it is changed by hand,
+/// so showing it in other units never moves it.
+fn number(ui: &mut Ui, text: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, step: f64, unit: Unit) {
     ui.add_space(5.0);
     let l = head(ui, text);
-    let digits = step.to_string().split_once('.').map_or(0, |d| d.1.len());
+    let (per, inches, suffix) = match unit { Unit::Count => (1.0, false, ""), Unit::Length { inches: true } => (INCH, true, " in"), Unit::Length { inches: false } => (1.0, false, " mm") };
+    let step = if !inches { step } else if step >= 0.5 { 1.0 / 16.0 } else { 0.005 };
+    let shown = range.start() / per..=range.end() / per;
+    let mut new = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().slider_width = ui.available_width() - 96.0;
-        ui.add(egui::Slider::new(v, range.clone()).step_by(step).show_value(false)).labelled_by(l.id);
-        ui.add_sized([84.0, 28.0], egui::DragValue::new(v).speed(step * 0.25).fixed_decimals(digits).range(range).update_while_editing(false).suffix(unit)).labelled_by(l.id);
+        let mut x = *v / per;
+        let r = ui.add(egui::Slider::new(&mut x, shown.clone()).step_by(step).show_value(false)).labelled_by(l.id);
+        if r.changed() && (r.dragged() || r.clicked() || r.has_focus() || r.is_pointer_button_down_on()) { new = Some(x); }
+        let mut x = *v / per;
+        let mut box_ = egui::DragValue::new(&mut x).speed(step * 0.25).range(shown).update_while_editing(false).suffix(suffix)
+            .custom_formatter(move |x, _| short(x, if inches { 3 } else { 2 }));
+        if matches!(unit, Unit::Length { .. }) { box_ = box_.custom_parser(move |t| typed(t, inches)); }
+        let r = ui.add_sized([84.0, 28.0], box_).labelled_by(l.id);
+        // Dragging goes in steps; typing is taken as it is.
+        if r.changed() { new = Some(if r.dragged() { (x / step).round() * step } else { x }); }
     });
-    // Sliders leave crumbs: 0.30000000000000004.
-    *v = format!("{v:.digits$}").parse().unwrap_or(*v);
+    if let Some(x) = new { *v = ((x * per * 1000.0).round() / 1000.0).clamp(*range.start(), *range.end()); }
 }
 fn toggle(ui: &mut Ui, text: &str, hint: &str, on: &mut bool) -> bool {
     ui.add_space(5.0);
@@ -124,7 +138,7 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let mut viewer = Viewer::new(cc.wgpu_render_state.clone());
         (viewer.theta, viewer.phi) = (252f32.to_radians(), 42f32.to_radians());
-        App { viewer, worker: Worker::new(move || ctx.request_repaint()), folder, save_to: None, open: [false; 2], sel: None, from: None, undo: vec![], before: d.clone(), changed: None,
+        App { viewer, worker: Worker::new(move || ctx.request_repaint()), folder, save_to: None, open: [false; 3], sel: None, from: None, undo: vec![], before: d.clone(), changed: None,
             sent: None, sent_at: Instant::now(), busy: 0, shown: None, tools: true, dirty: false, status: String::new(), error: None, saving: false, kept: d.clone(), kept_at: Instant::now(), licences: false, d }
     }
     fn hear(&mut self) {
@@ -151,7 +165,7 @@ impl App {
                     }
                 }
                 Done::Opened(r) => match r {
-                    Ok(Some(d)) => { self.settle(); self.d = *d; self.sel = None; self.error = None; }
+                    Ok(Some(d)) => { self.settle(); self.swap(*d); self.sel = None; self.error = None; }
                     Ok(None) => {}
                     Err(e) => self.error = Some(e),
                 },
@@ -175,6 +189,11 @@ impl App {
             if self.kept_at.elapsed() > Duration::from_millis(400) { self.keep(); } else { ctx.request_repaint_after(Duration::from_millis(420)); }
         }
     }
+    fn len(&self) -> Unit { Unit::Length { inches: self.d.inches } }
+    /// Which units to show. Not a step to undo: nothing in the drawer changes.
+    pub fn units(&mut self, inches: bool) { (self.d.inches, self.before.inches) = (inches, inches); }
+    /// Puts another layout in, keeping the units on screen.
+    fn swap(&mut self, d: Drawer) { self.d = Drawer { inches: self.d.inches, ..d }; }
     fn settle(&mut self) {
         self.changed = None;
         if self.before != self.d {
@@ -185,8 +204,8 @@ impl App {
     pub fn undo(&mut self) {
         self.settle();
         if let Some(d) = self.undo.pop() {
-            self.before = d.clone();
-            self.d = d;
+            self.swap(d);
+            self.before = self.d.clone();
             self.sel = self.sel.filter(|i| *i < self.d.areas.len());
         }
     }
@@ -209,7 +228,7 @@ impl App {
             ui.horizontal(|ui| {
                 note(ui, concat!("v", env!("CARGO_PKG_VERSION")), MUTED);
                 ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
-                    if ui.add(quiet("Example")).on_hover_text("Replaces the layout with the example drawer. Undo brings yours back.").clicked() { self.settle(); self.d = Drawer::example(); self.sel = None; }
+                    if ui.add(quiet("Example")).on_hover_text("Replaces the layout with the example drawer. Undo brings yours back.").clicked() { self.settle(); self.swap(Drawer::example()); self.sel = None; }
                     if ui.add(quiet("Licences")).clicked() { self.licences = true; }
                     if ui.add(quiet("Save as…")).on_hover_text("Saves this layout as a file, one for each drawer").clicked() { self.save(Which::Layout, frame); }
                     if ui.add(quiet("Open…")).clicked() { self.open_file(frame); }
@@ -219,32 +238,56 @@ impl App {
         egui::CentralPanel::no_frame().show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 18, top: 18, bottom: 12 }).show(ui, |ui| {
-                    ui.label(RichText::new("Drawer Studio").font(bold(19.0)));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Drawer Studio").font(bold(19.0)));
+                        ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if chip_button(ui, "Inches", self.d.inches, 60.0) { self.units(true); }
+                            if chip_button(ui, "mm", !self.d.inches, 44.0) { self.units(false); }
+                        });
+                    });
                     ui.label(RichText::new("Bins and tool holders that fill a drawer").size(13.0).color(MUTED));
                     ui.add_space(12.0);
                     let d = &self.d;
-                    let sum = format!("{} × {} × {} mm", d.w, d.d, d.h);
+                    let sum = format!("{} × {} × {}", d.show(d.w), d.show(d.d), d.long(d.h));
                     self.fold(ui, 0, "Drawer & printer", &sum, |me, ui| {
-                        number(ui, "Inside width", &mut me.d.w, 80.0..=1500.0, 0.5, " mm");
-                        number(ui, "Inside depth, front to back", &mut me.d.d, 80.0..=1000.0, 0.5, " mm");
-                        number(ui, "Usable height", &mut me.d.h, 20.0..=400.0, 0.5, " mm");
+                        let len = me.len();
+                        number(ui, "Inside width", &mut me.d.w, 80.0..=1500.0, 0.5, len);
+                        number(ui, "Inside depth, front to back", &mut me.d.d, 80.0..=1000.0, 0.5, len);
+                        number(ui, "Usable height", &mut me.d.h, 20.0..=400.0, 0.5, len);
                         note(ui, "From the drawer's floor to the lowest thing above it when it is shut.", MUTED);
-                        number(ui, "Printer bed width", &mut me.d.bed[0], 120.0..=1000.0, 1.0, " mm");
-                        number(ui, "Printer bed depth", &mut me.d.bed[1], 120.0..=1000.0, 1.0, " mm");
+                        number(ui, "Printer bed width", &mut me.d.bed[0], 120.0..=1000.0, 1.0, len);
+                        number(ui, "Printer bed depth", &mut me.d.bed[1], 120.0..=1000.0, 1.0, len);
                     });
                     self.boxed(ui, |me, ui| me.plan(ui));
                     if self.sel.is_some() { self.boxed(ui, |me, ui| me.contents(ui)); }
-                    let sum = format!("{} mm loose · {} mm bins", self.d.loose, self.d.bin_h);
+                    let sum = if self.d.magnets { format!("{} × {}", self.d.fine(self.d.mag_w).trim_end_matches([' ', 'm', 'i', 'n']), self.d.fine(self.d.mag_t)) } else { "Off".into() };
+                    self.fold(ui, 2, "Magnets", &sum, |me, ui| {
+                        toggle(ui, "Magnets in the bases", "Sealed pockets in the bottom of every piece, to hold it still in a steel drawer", &mut me.d.magnets);
+                        if !me.d.magnets { return; }
+                        let len = me.len();
+                        number(ui, "Magnet diameter", &mut me.d.mag_w, 3.0..=20.0, 0.5, len);
+                        number(ui, "Magnet thickness", &mut me.d.mag_t, 1.0..=5.0, 0.5, len);
+                        choose(ui, "In each piece, at most", &mut me.d.mag_n, &[(2, "2"), (4, "4")]);
+                        ui.add_space(5.0);
+                        if let Some(m) = me.d.magnet() {
+                            note(ui, format!("Pause the print at {:.1} mm, drop the magnets in, and carry on. The next layers seal them in. That is for 0.2 mm layers; the print list explains others.", m.top), INK);
+                        }
+                    });
+                    let sum = format!("{} loose · {} bins", self.d.fine(self.d.loose), self.d.long(self.d.bin_h));
                     self.fold(ui, 1, "Fit & bins", &sum, |me, ui| {
-                        number(ui, "Looseness", &mut me.d.loose, 0.0..=1.0, 0.05, " mm");
+                        let len = me.len();
+                        number(ui, "Looseness", &mut me.d.loose, 0.0..=1.0, 0.05, len);
                         note(ui, "Added to every hole and slot, and taken off socket posts.", MUTED);
                         if ui.add_enabled(!me.saving, egui::Button::new("Save test prints (.zip)")).on_hover_text("Small pieces that show whether the fits are right on your printer").clicked() { me.save(Which::Tests, frame); }
-                        number(ui, "Bin height", &mut me.d.bin_h, 15.0..=200.0, 1.0, " mm");
+                        number(ui, "Bin height", &mut me.d.bin_h, 15.0..=200.0, 1.0, len);
                         if me.d.bin_h > me.d.h { note(ui, "Bins stop at the drawer's height.", MUTED); }
-                        number(ui, "Bin wall", &mut me.d.wall, 0.8..=4.0, 0.1, " mm");
-                        number(ui, "Gap between pieces", &mut me.d.gap, 0.0..=3.0, 0.1, " mm");
-                        number(ui, "Gap round the edge", &mut me.d.edge, 0.0..=10.0, 0.1, " mm");
-                        number(ui, "Plan square", &mut me.d.square, 20.0..=80.0, 1.0, " mm");
+                        number(ui, "Bin wall", &mut me.d.wall, 0.8..=4.0, 0.1, len);
+                        number(ui, "Inside corner radius", &mut me.d.round, 2.0..=20.0, 0.5, len);
+                        note(ui, "Rounds the bottom edges of bins so small things slide out. Narrow compartments use less.", MUTED);
+                        number(ui, "Gap between pieces", &mut me.d.gap, 0.0..=3.0, 0.1, len);
+                        number(ui, "Gap round the edge", &mut me.d.edge, 0.0..=10.0, 0.1, len);
+                        number(ui, "Plan square", &mut me.d.square, 20.0..=80.0, 1.0, len);
                         note(ui, "About how wide one square is. Changing it changes the size of every area.", MUTED);
                     });
                 });
@@ -417,13 +460,14 @@ impl App {
         let e = ends(&cells);
         let room = self.d.room(e);
         let news = self.news(i).cloned();
+        let len = self.len();
         ui.horizontal(|ui| {
             head(ui, "What goes here");
             ui.with_layout(Flow::right_to_left(Align::Center), |ui| if ui.add(quiet("Delete area")).clicked() { self.remove(i); });
         });
         if self.sel.is_none() { return; }
         let pieces = match news.as_ref().map(|n| n.1) { Some(n) if n > 1 => format!(" · {n} pieces"), _ => String::new() };
-        if !cells.is_empty() { note(ui, format!("{:.0} × {:.0} mm{}{pieces}", room.w, room.d, if is_rect(&cells) { "" } else { " overall" }), MUTED); }
+        if !cells.is_empty() { note(ui, format!("{} × {}{}{pieces}", self.d.show(if self.d.inches { room.w } else { room.w.round() }), self.d.long(if self.d.inches { room.d } else { room.d.round() }), if is_rect(&cells) { "" } else { " overall" }), MUTED); }
         let mut kind = self.d.areas[i].what.kind();
         ui.add_space(4.0);
         egui::ComboBox::from_id_salt("kind").selected_text(What::NAMES[kind]).width(ui.available_width()).show_ui(ui, |ui| {
@@ -443,8 +487,8 @@ impl App {
                 if many { note(ui, "One for each compartment with commas between, back row first.", MUTED); }
                 if is_rect(&cells) {
                     let (mut a, mut c) = (b.across as f64, b.deep as f64);
-                    number(ui, "Compartments across", &mut a, 1.0..=12.0, 1.0, "");
-                    number(ui, "Compartments front to back", &mut c, 1.0..=12.0, 1.0, "");
+                    number(ui, "Compartments across", &mut a, 1.0..=12.0, 1.0, Unit::Count);
+                    number(ui, "Compartments front to back", &mut c, 1.0..=12.0, 1.0, Unit::Count);
                     (b.across, b.deep) = (a as i64, c as i64);
                 } else { note(ui, "Dividers need a rectangle.", MUTED); }
                 toggle(ui, "Scoop", "A curved front, so small parts slide out", &mut b.scoop);
@@ -457,7 +501,7 @@ impl App {
                 pick(ui, &all, &mut s.sizes);
                 toggle(ui, "Deep sockets", "", &mut s.deep);
                 toggle(ui, "Lay them down", "In troughs instead of on posts, for a shallow drawer", &mut s.lying);
-                number(ui, "Space between", &mut s.room, 0.0..=20.0, 0.5, " mm");
+                number(ui, "Space between", &mut s.room, 0.0..=20.0, 0.5, len);
             }
             What::Wrenches(w) => {
                 let new = choose(ui, "Combination wrenches", &mut w.inch, &[(false, "Metric"), (true, "Inch sizes")]);
@@ -471,12 +515,12 @@ impl App {
                 let mut pliers = l.pliers;
                 if choose(ui, "", &mut pliers, &[(false, "Screwdrivers"), (true, "Pliers")]) { *l = Long::start(pliers); }
                 let mut n = l.count as f64;
-                number(ui, "How many", &mut n, 1.0..=40.0, 1.0, "");
+                number(ui, "How many", &mut n, 1.0..=40.0, 1.0, Unit::Count);
                 l.count = n as usize;
-                number(ui, "Longest one", &mut l.length, 60.0..=500.0, 1.0, " mm");
-                number(ui, if pliers { "Width across both handles" } else { "Handle width" }, &mut l.width, 8.0..=120.0, 1.0, " mm");
+                number(ui, "Longest one", &mut l.length, 60.0..=500.0, 1.0, len);
+                number(ui, if pliers { "Width across both handles" } else { "Handle width" }, &mut l.width, 8.0..=120.0, 1.0, len);
                 if pliers {
-                    number(ui, "Thickness", &mut l.thick, 2.0..=40.0, 0.5, " mm");
+                    number(ui, "Thickness", &mut l.thick, 2.0..=40.0, 0.5, len);
                     toggle(ui, "Lay them flat", "Instead of on edge, for a shallow drawer", &mut l.flat);
                 }
             }
@@ -484,7 +528,7 @@ impl App {
                 let mut new = choose(ui, "", &mut b.kind, &[(0, "1/4\" bits"), (1, "Drills"), (2, "Hex keys")]);
                 if b.kind == 0 {
                     let mut n = b.count as f64;
-                    number(ui, "How many", &mut n, 1.0..=400.0, 1.0, "");
+                    number(ui, "How many", &mut n, 1.0..=400.0, 1.0, Unit::Count);
                     b.count = n as usize;
                 } else {
                     new |= choose(ui, "", &mut b.inch, &[(false, "Metric"), (true, "Inch sizes")]);
@@ -569,6 +613,7 @@ impl App {
             at = chip(ui, at, "Pieces", &text, false, right, left);
             let free = block([0, 0, p.of.cols(), p.of.rows()]).filter(|q| p.of.owner(*q).is_none()).count();
             if free > 0 { at = chip(ui, at, "Empty", &format!("{free} square{}", if free == 1 { "" } else { "s" }), false, right, left); }
+            if p.magnets > 0 { at = chip(ui, at, "Magnets", &p.magnets.to_string(), false, right, left); }
             let wrong = p.areas.iter().filter(|a| a.0.is_some()).count();
             if wrong > 0 { at = chip(ui, at, "Check", &format!("{wrong} area{} marked with !", if wrong == 1 { "" } else { "s" }), true, right, left); }
         }

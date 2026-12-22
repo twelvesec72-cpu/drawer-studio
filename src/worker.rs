@@ -19,6 +19,7 @@ pub struct Preview {
     pub areas: Vec<(Option<String>, usize)>,
     pub drawn: Vec<Drawn>,
     pub different: usize,
+    pub magnets: usize,
     pub took: Duration,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -60,7 +61,7 @@ fn preview(d: Drawer, cache: &mut Cache) -> Result<Box<Preview>, String> {
     *cache = pieces.iter().zip(&done).map(|((_, p), (a, b))| (p.clone(), a.clone(), b.clone())).collect();
     let mut different: Vec<&crate::drawer::Make> = Vec::new();
     for (_, p) in &pieces { if !different.contains(&&p.make) { different.push(&p.make); } }
-    Ok(Box::new(Preview { different: different.len(), areas: made.iter().map(|m| (m.warn.clone(), m.pieces.len())).collect(),
+    Ok(Box::new(Preview { different: different.len(), magnets: pieces.iter().map(|p| p.1.make.magnets().len()).sum(), areas: made.iter().map(|m| (m.warn.clone(), m.pieces.len())).collect(),
         drawn: pieces.iter().zip(done).map(|((area, _), (piece, tools))| Drawn { area: *area, piece, tools }).collect(), took: t.elapsed(), of: d }))
 }
 
@@ -95,7 +96,7 @@ impl Worker {
                 Which::All => export::download(&d, None)?,
                 Which::Area(i) => export::download(&d, Some(i))?,
                 Which::Tests => export::test_prints(&d)?,
-                Which::Layout => (format!("drawer_{}x{}.json", d.w, d.d), crate::settings::text(&d).into_bytes()),
+                Which::Layout => (format!("{}.json", export::drawer_name(&d)), crate::settings::text(&d).into_bytes()),
             };
             let Some(path) = ask(&name) else { return Ok(None) };
             std::fs::write(&path, data).map_err(|e| format!("Could not save {}: {e}", path.display()))?;

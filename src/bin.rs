@@ -1,6 +1,6 @@
 //! Open bins: any shape of squares, or a rectangle with dividers.
 use crate::drawer::{connected, ends, is_rect, share, Drawer, Made, Make, Piece};
-use crate::shape::{Label, ROUND};
+use crate::shape::{Label, Magnet, ROUND};
 use case_studio::{solid::*, tray::Shape};
 use serde::{Deserialize, Serialize};
 
@@ -22,10 +22,11 @@ const LIP: f64 = 1.6;
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Spec {
-    cells: Shape, cell: [f64; 2], gap: f64, pub h: f64, wall: f64,
+    cells: Shape, cell: [f64; 2], gap: f64, pub h: f64, wall: f64, round: f64,
     across: i64, deep: i64, scoop: bool,
     /// Ledges [x, length, back, how far out], then the lettering on them.
     ledges: Vec<[f64; 4]>, pub labels: Vec<Label>,
+    magnet: Option<Magnet>, pub magnets: Vec<[f64; 2]>,
 }
 
 /// Splits squares until every part fits the bed.
@@ -80,9 +81,10 @@ pub fn make(d: &Drawer, cells: &Shape, b: &Bin) -> Made {
 impl Spec {
     fn new(d: &Drawer, cells: &Shape, scoop: bool, across: i64, deep: i64, names: &[String], small: &mut bool) -> Self {
         let e = ends(cells);
-        let mut s = Spec { cells: cells.iter().map(|q| (q.0 - e[0], q.1 - e[1])).collect(), cell: d.cell(), gap: d.gap, h: d.bin_h.min(d.h), wall: d.wall,
-            across, deep, scoop, ledges: vec![], labels: vec![] };
+        let mut s = Spec { cells: cells.iter().map(|q| (q.0 - e[0], q.1 - e[1])).collect(), cell: d.cell(), gap: d.gap, h: d.bin_h.min(d.h), wall: d.wall, round: d.round,
+            across, deep, scoop, ledges: vec![], labels: vec![], magnet: d.magnet(), magnets: vec![] };
         s.cells.sort();
+        s.place_magnets();
         // The compartments labels go in: whole ones, or the widest stretch of an odd shape's back row.
         let spots: Vec<[f64; 4]> = if is_rect(cells) { s.rooms() } else {
             let back = e[3] - 1;
@@ -103,6 +105,22 @@ impl Spec {
         }
         s
     }
+    /// Top of the floor: high enough to hide any magnets under all of it.
+    pub fn floor(&self) -> f64 { self.magnet.map_or(FLOOR, |m| m.need().max(FLOOR)) }
+    fn place_magnets(&mut self) {
+        let Some(m) = self.magnet else { return };
+        if is_rect(&self.cells) { let [w, d] = self.size(); self.magnets = m.spots([0.0, 0.0, w, d]); return; }
+        // An odd shape: its outermost corner each way.
+        for (x, y) in [(-1, -1), (1, 1), (-1, 1), (1, -1)].into_iter().take(m.each) {
+            let q = *self.cells.iter().max_by_key(|q| (q.0 * x + q.1 * y, q.0 * x)).unwrap();
+            let side = |q: i64, dir: i64, k: usize| {
+                let (lo, hi) = (q as f64 * self.cell[k] + m.half(), (q + 1) as f64 * self.cell[k] - self.gap - m.half());
+                if hi < lo { None } else { Some(if dir < 0 { lo } else { hi }) }
+            };
+            let (Some(px), Some(py)) = (side(q.0, x, 0), side(q.1, y, 1)) else { continue };
+            if self.magnets.iter().all(|a| (a[0] - px).hypot(a[1] - py) > 2.0 * m.half()) { self.magnets.push([px, py]); }
+        }
+    }
     fn size(&self) -> [f64; 2] { let e = ends(&self.cells); [0, 1].map(|k| e[2 + k] as f64 * self.cell[k] - self.gap) }
     /// Inside corners of each compartment of a rectangle, back row first: x0, y0, x1, y1.
     pub fn rooms(&self) -> Vec<[f64; 4]> {
@@ -118,13 +136,14 @@ impl Spec {
         let squares: Vec<X> = self.cells.iter().map(|q| poly(&[[q.0 as f64 * cw, q.1 as f64 * cd], [(q.0 + 1) as f64 * cw, q.1 as f64 * cd], [(q.0 + 1) as f64 * cw, (q.1 + 1) as f64 * cd], [q.0 as f64 * cw, (q.1 + 1) as f64 * cd]])).collect();
         let sharp = miter(&X::batch_union(&squares), -half).translate(-half, -half);
         let plan = grow(&miter(&sharp, -3.0), 3.0, ROUND);
-        let hollow = grow(&miter(&plan, -t - 2.0), 2.0, ROUND);
-        let shell = extrude(&plan, h).difference(&extrude(&hollow, h).translate(0.0, 0.0, FLOOR));
+        let floor = self.floor();
+        // Each compartment is what a ball can sweep, so its corners and floor edges are all rounded.
+        let hollows: Vec<X> = if is_rect(&self.cells) { self.rooms().iter().map(|r| square(r[0], r[1], r[2] - r[0], r[3] - r[1])).collect() } else { vec![miter(&sharp, -t)] };
+        let narrow = if is_rect(&self.cells) { self.rooms().iter().map(|r| (r[2] - r[0]).min(r[3] - r[1])).fold(f64::MAX, f64::min) } else { cw.min(cd) - self.gap - 2.0 * t };
+        let r = self.round.min(narrow * 0.4).min(h - floor - 2.0).max(0.5);
+        let shell = cut(extrude(&plan, h), hollows.iter().map(|x| scooped(x, r, floor, h + 1.0)).collect());
         let mut inside: Vec<M> = Vec::new();
-        let bar = |x: f64, y: f64, w: f64, d: f64| M::cube(w, d, h - 1.0, false).translate(x, y, 0.5);
-        let [w, d] = self.size();
-        for i in 1..self.across { inside.push(bar((w - t) / self.across as f64 * i as f64, 0.0, t, d)); }
-        for i in 1..self.deep { inside.push(bar(0.0, (d - t) / self.deep as f64 * i as f64, w, t)); }
+        let w = self.size()[0];
         if self.scoop {
             // Along every front wall: x, length, y of its inside face, depth there is.
             let mut fronts: Vec<[f64; 4]> = Vec::new();
@@ -138,10 +157,10 @@ impl Spec {
                 }
             }
             for [x, len, y, deep] in fronts {
-                let r = (h - FLOOR - 3.0).min(deep * 0.55).min(16.0);
-                let mut p = vec![[y - 0.4, FLOOR - 0.4], [y + r, FLOOR - 0.4]];
-                p.extend((0..=12).map(|i| { let a = 270.0 - 7.5 * i as f64; [y + r + r * cosd(a), FLOOR + r + r * sind(a)] }));
-                p.push([y - 0.4, FLOOR + r]);
+                let r = (h - floor - 3.0).min(deep * 0.55).min(16.0);
+                let mut p = vec![[y - 0.4, floor - 0.4], [y + r, floor - 0.4]];
+                p.extend((0..=12).map(|i| { let a = 270.0 - 7.5 * i as f64; [y + r + r * cosd(a), floor + r + r * sind(a)] }));
+                p.push([y - 0.4, floor + r]);
                 inside.push(xprism(&poly(&p), x, len));
             }
         }
@@ -151,6 +170,22 @@ impl Spec {
         }
         let mut body = shell;
         if !inside.is_empty() { body = union(&[body, union(&inside).intersection(&extrude(&plan, h))]); }
-        cut(body, self.labels.iter().map(Label::solid).collect())
+        let mut tools: Vec<M> = self.labels.iter().map(Label::solid).collect();
+        if let Some(m) = &self.magnet { tools.extend(self.magnets.iter().map(|a| m.pocket(*a))); }
+        cut(body, tools)
     }
+}
+/// The space a ball of radius `r` sweeps inside an outline, from the floor up.
+fn scooped(x: &X, r: f64, floor: f64, top: f64) -> M {
+    let mut ball = vec![[0.0, 0.0, -r]];
+    for i in 0..8 { let a = 90.0 * i as f64 / 8.0; ball.extend(circle_pts(r * cosd(a), ROUND).into_iter().map(|p| [p[0], p[1], -r * sind(a)])); }
+    let parts: Vec<M> = convex_pieces(&miter(x, -r)).iter().map(|piece| {
+        let mut pts = Vec::new();
+        for q in piece {
+            pts.extend(ball.iter().map(|b| [q[0] + b[0], q[1] + b[1], floor + r + b[2]]));
+            pts.extend(circle_pts(r, ROUND).into_iter().map(|b| [q[0] + b[0], q[1] + b[1], top]));
+        }
+        M::hull_pts(&pts)
+    }).collect();
+    union(&parts)
 }

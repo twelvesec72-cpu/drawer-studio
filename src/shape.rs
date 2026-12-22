@@ -7,6 +7,43 @@ pub const ROUND: usize = 48;
 /// Lettering is cut this deep.
 pub const CARVE: f64 = 0.6;
 
+/// Solid under a magnet, and over it.
+pub const SKIN: f64 = 0.6;
+pub const ROOF: f64 = 0.8;
+/// Around a magnet's pocket.
+const RING: f64 = 1.6;
+/// A sealed pocket for a disc magnet, dropped in while the print is paused.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Magnet {
+    /// The pocket's radius, and the height it is open up to: a whole number of 0.2 mm layers.
+    pub hole: f64, pub top: f64,
+    /// The most to put in one piece.
+    pub each: usize,
+}
+impl Magnet {
+    pub fn new(wide: f64, thick: f64, loose: f64, each: usize) -> Self {
+        // At least 0.15 mm over the magnet, so that the nozzle clears it.
+        let layers = ((SKIN + thick + 0.15) / 0.2 - 1e-6).ceil();
+        Magnet { hole: (wide + loose) / 2.0 / cosd(180.0 / ROUND as f64), top: layers * 0.2, each }
+    }
+    /// How thick a base has to be to hide one.
+    pub fn need(&self) -> f64 { self.top + ROOF }
+    /// Half the width of the solid round one.
+    pub fn half(&self) -> f64 { self.hole + RING }
+    /// Places in the corners of a rectangle, fewer where it is too small.
+    pub fn spots(&self, [x0, y0, x1, y1]: [f64; 4]) -> Vec<[f64; 2]> {
+        let axis = |a: f64, b: f64| -> Vec<f64> {
+            let (lo, hi) = (a + self.half(), b - self.half());
+            if hi < lo - 1e-9 { vec![] } else if hi - lo < 2.0 * self.half() { vec![(lo + hi) / 2.0] } else { vec![lo, hi] }
+        };
+        let (xs, ys) = (axis(x0, x1), axis(y0, y1));
+        let all: Vec<[f64; 2]> = xs.iter().flat_map(|x| ys.iter().map(move |y| [*x, *y])).collect();
+        // Two go in opposite corners.
+        if self.each == 2 && all.len() == 4 { vec![all[0], all[3]] } else { all }
+    }
+    pub fn pocket(&self, at: [f64; 2]) -> M { cylinder(self.hole, self.top - SKIN, ROUND).translate(at[0], at[1], SKIN) }
+}
+
 /// Simple shapes, placed by the middle of their base (z up) unless noted.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Prim {
@@ -22,6 +59,13 @@ pub enum Prim {
     Socket([f64; 3], f64, f64, [f64; 2]),
 }
 impl Prim {
+    /// Its lowest point.
+    pub fn bottom(&self) -> f64 {
+        match *self { Prim::Box(a, _) | Prim::Up(a, ..) | Prim::Post(a, ..) | Prim::Socket(a, ..) => a[2], Prim::Along(a, r, ..) => a[2] - r }
+    }
+    fn lift(&mut self, by: f64) {
+        match self { Prim::Box(a, _) | Prim::Up(a, ..) | Prim::Post(a, ..) | Prim::Socket(a, ..) | Prim::Along(a, ..) => a[2] += by }
+    }
     /// Its highest point.
     pub fn top(&self) -> f64 {
         match *self {
@@ -77,6 +121,8 @@ pub struct Block {
     pub adds: Vec<Prim>, pub cuts: Vec<Prim>, pub labels: Vec<Label>,
     pub tools: Vec<Prim>,
     pub slice: Option<Slice>,
+    pub magnet: Option<Magnet>,
+    pub magnets: Vec<[f64; 2]>,
 }
 pub const TAB: f64 = 7.0;
 /// Room left between a tab and its socket, all round.
@@ -87,7 +133,23 @@ fn tabs(w: f64, y: f64, more: f64) -> X {
     one(w * 0.22).union(&one(w * 0.78))
 }
 impl Block {
-    pub fn new(w: f64, d: f64, h: f64) -> Self { Block { w, d, h, adds: vec![], cuts: vec![], labels: vec![], tools: vec![], slice: None } }
+    pub fn new(w: f64, d: f64, h: f64) -> Self { Block { w, d, h, adds: vec![], cuts: vec![], labels: vec![], tools: vec![], slice: None, magnet: None, magnets: vec![] } }
+    /// Thickens the base from below until it hides a magnet under anything cut into it.
+    pub fn make_room(&mut self, m: Magnet) {
+        self.magnet = Some(m);
+        let solid = self.cuts.iter().map(Prim::bottom).fold(if self.labels.is_empty() { self.h } else { self.h - CARVE }, f64::min);
+        let by = m.need() - solid;
+        if by <= 1e-9 { return; }
+        self.h += by;
+        for p in self.adds.iter_mut().chain(&mut self.cuts).chain(&mut self.tools) { p.lift(by); }
+        for l in &mut self.labels { l.z += by; }
+    }
+    /// Puts magnets in the corners of this piece, clear of its dovetails.
+    pub fn place_magnets(&mut self) {
+        let Some(m) = self.magnet else { return };
+        let (y0, y1) = self.slice.as_ref().map_or((0.0, self.d), |s| (if s.first { 0.0 } else { s.from + TAB + 0.5 }, if s.last { self.d } else { s.to }));
+        self.magnets = m.spots([0.0, y0, self.w, y1]);
+    }
     pub fn solid(&self) -> M {
         let r = 3f64.min(self.w / 4.0).min(self.d / 4.0);
         let plan = grow(&square(r, r, self.w - 2.0 * r, self.d - 2.0 * r), r, ROUND);
@@ -96,6 +158,7 @@ impl Block {
         let mut tools: Vec<M> = self.cuts.iter().map(Prim::solid).collect();
         tools.extend(self.labels.iter().map(Label::solid));
         let mut body = cut(union(&all), tools);
+        if let Some(m) = &self.magnet { body = cut(body, self.magnets.iter().map(|at| m.pocket(*at)).collect()); }
         // Nothing added may reach past the edge, or pieces would not sit side by side.
         if !self.adds.is_empty() { body = body.intersection(&extrude(&plan, 1000.0)); }
         let Some(s) = &self.slice else { return body };
@@ -107,6 +170,8 @@ impl Block {
     }
 }
 impl Make {
+    /// Where its magnets go.
+    pub fn magnets(&self) -> &[[f64; 2]] { match self { Make::Bin(b) => &b.magnets, Make::Block(b) => &b.magnets } }
     pub fn solid(&self) -> M { match self { Make::Bin(b) => b.solid(), Make::Block(b) => b.solid() } }
 }
 impl Piece {

@@ -1,6 +1,6 @@
 [package]
 name = "drawer-studio"
-version = "0.1.0"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 description = "Fill a tool drawer with bins and tool holders that fit it, and print them."

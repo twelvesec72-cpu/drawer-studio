@@ -9,6 +9,19 @@ impl Rng {
     fn n(&mut self, n: usize) -> usize { (self.f() * n as f64) as usize }
 }
 fn volume(m: &M) -> f64 { m.volume() }
+/// Every magnet has room, and is sealed in: solid all round it, under it and over it.
+fn magnets(tag: &str, d: &Drawer, make: &Make, own: &M) {
+    let Some(m) = d.magnet() else { return assert!(make.magnets().is_empty()) };
+    for (i, a) in make.magnets().iter().enumerate() {
+        let disc = cylinder(d.mag_w / 2.0, d.mag_t, 48).translate(a[0], a[1], 0.6);
+        assert!(volume(&disc.intersection(own)) < 0.01, "{tag}: a magnet does not fit in {make:?}");
+        let round = cylinder(m.hole + 1.0, m.need() - 0.002, 48).translate(a[0], a[1], 0.001);
+        let gone = volume(&round) - volume(&round.intersection(own)) - volume(&m.pocket(*a));
+        assert!(gone.abs() < 0.05, "{tag}: a magnet shows: {gone} mm3 missing round it in {make:?}");
+        for b in &make.magnets()[..i] { assert!((a[0] - b[0]).hypot(a[1] - b[1]) > 2.0 * m.hole + 1.0, "{tag}: magnets too close"); }
+    }
+    assert!(m.top >= 0.6 + d.mag_t + 0.149, "{tag}: the nozzle would hit the magnet");
+}
 /// Checks a finished drawer; `full` when every area should be filled.
 fn check(tag: &str, d: &Drawer) -> (usize, usize) {
     let mut boxes: Vec<(usize, Piece, M)> = Vec::new();
@@ -19,7 +32,10 @@ fn check(tag: &str, d: &Drawer) -> (usize, usize) {
         for p in m.pieces {
             let own = p.make.solid();
             assert!(!own.is_empty() && volume(&own) > 1.0, "{tag}: empty piece in {:?}", a.what);
-            assert!(own.decompose().len() == 1, "{tag}: {} loose parts in {:?}", own.decompose().len(), a.what);
+            // A sealed pocket is a shell of its own, inside out.
+            let loose = own.decompose().iter().filter(|m| volume(m) > 0.0).count();
+            assert!(loose == 1, "{tag}: {loose} loose parts in {:?}", a.what);
+            magnets(tag, d, &p.make, &own);
             let b = own.bounding_box().unwrap();
             let s = [0, 1, 2].map(|k| b.max()[k] - b.min()[k]);
             assert!(d.fits_bed(s[0] - 0.01, s[1] - 0.01), "{tag}: {s:?} does not fit {:?}: {:?}", d.bed, a.what);
@@ -75,7 +91,9 @@ fn rect(e: [i64; 4]) -> Vec<(i64, i64)> { (0..e[3]).flat_map(|r| (0..e[2]).map(m
 fn random(seed: u64) -> Drawer {
     let mut r = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15));
     let mut d = Drawer { w: 200.0 + r.f() * 700.0, d: 200.0 + r.f() * 400.0, h: 30.0 + r.f() * 120.0, square: 25.0 + r.f() * 40.0, gap: r.f(), edge: r.f() * 3.0,
-        bin_h: 15.0 + r.f() * 60.0, wall: 0.8 + r.f() * 1.6, loose: r.f() * 0.6, ..Default::default() };
+        bin_h: 15.0 + r.f() * 60.0, wall: 0.8 + r.f() * 1.6, round: 2.0 + r.f() * 18.0, loose: r.f() * 0.6, ..Default::default() };
+    d.magnets = r.n(3) > 0;
+    (d.mag_w, d.mag_t, d.mag_n) = ([6.0, 8.0, 10.0, 12.7, 20.0][r.n(5)], [1.0, 1.7, 2.0, 3.0, 5.0][r.n(5)], [2, 4][r.n(2)]);
     d.bed = [[180.0, 180.0], [220.0, 220.0], [256.0, 256.0], [350.0, 300.0]][r.n(4)];
     let (c, w) = (d.cols(), d.rows());
     let mut free: Vec<(i64, i64)> = rect([0, 0, c, w]);
@@ -148,9 +166,9 @@ fn every_tool_fits() {
         whats.push(What::Long(Long { flat: side, ..Long::start(true) }));
         whats.push(What::Long(Long::start(false)));
     } }
-    for loose in [0.0, 0.3, 1.0] {
+    for (loose, magnets) in [(0.0, false), (0.3, true), (1.0, true)] {
         for w in &whats {
-            let d = Drawer { loose, areas: vec![Area { cells: rect([0, 0, 20, 20]), what: w.clone() }], ..base.clone() };
+            let d = Drawer { loose, magnets, mag_w: 10.0, mag_t: 3.0, areas: vec![Area { cells: rect([0, 0, 20, 20]), what: w.clone() }], ..base.clone() };
             assert_eq!(d.make(&d.areas[0]).warn, None, "{w:?}");
             check(&format!("{w:?} loose {loose}"), &d);
         }
@@ -213,5 +231,51 @@ fn test_prints_are_sound() {
     for (k, x) in [15.0, 37.0, 59.0].iter().enumerate() {
         let s = Prim::Socket([*x, 18.0, 4.0], 10.0, 30.0, [sizes::SQUARE[k] + 0.05, sizes::POST[k] + 0.5]).solid();
         assert!(volume(&s.intersection(&whole(0))) < 0.01, "post {k}");
+    }
+}
+/// Magnets change nothing until they are switched on, and then every piece of the example gets four.
+#[test]
+fn magnets_in_every_piece() {
+    let off = Drawer::example();
+    let on = Drawer { magnets: true, ..off.clone() };
+    for (a, i) in on.areas.iter().zip(0..) {
+        assert!(off.make(&off.areas[i]).pieces.iter().all(|p| p.make.magnets().is_empty()));
+        let m = on.make(a);
+        assert_eq!(m.warn, None);
+        for p in &m.pieces { assert_eq!(p.make.magnets().len(), 4, "{:?}", a.what); }
+    }
+    check("magnets", &on);
+    let two = Drawer { mag_n: 2, ..on.clone() };
+    assert!(two.areas.iter().all(|a| two.make(a).pieces.iter().all(|p| p.make.magnets().len() == 2)));
+    // The plan's own numbers: a 2 mm magnet on a 0.6 mm skin is sealed at 2.8, a 3 mm one at 3.8.
+    let top = |t: f64| Drawer { mag_t: t, ..on.clone() }.magnet().unwrap().top;
+    assert!((top(2.0) - 2.8).abs() < 1e-9 && (top(3.0) - 3.8).abs() < 1e-9);
+    // Too big a magnet for a small piece is said, not forced in.
+    let tiny = Drawer { magnets: true, mag_w: 20.0, square: 20.0, areas: vec![Area { cells: rect([0, 0, 1, 1]), what: What::Bin(Bin::default()) }], ..Default::default() };
+    assert!(tiny.make(&tiny.areas[0]).warn.unwrap().contains("too small for this magnet"));
+    let t = drawer_studio::export::tests(&on);
+    assert_eq!(t.len(), 7);
+    for (n, m) in &t { let s = m.solid(); magnets(n, &on, m, &s); assert!(!s.is_empty()); }
+}
+/// The floor of a bin is flat, raised all over by magnets, and curves up into every wall and divider.
+#[test]
+fn bin_floors() {
+    for (magnets, cells, across) in [(false, rect([0, 0, 4, 3]), 1), (true, rect([0, 0, 4, 3]), 1), (true, rect([0, 0, 4, 3]), 2), (true, vec![(0, 0), (1, 0), (2, 0), (0, 1), (0, 2)], 1)] {
+        let d = Drawer { magnets, mag_w: 8.0, mag_t: 3.0, areas: vec![Area { cells: cells.clone(), what: What::Bin(Bin { across, scoop: false, ..Default::default() }) }], ..Default::default() };
+        let m = d.make(&d.areas[0]).pieces[0].make.solid();
+        let floor = if magnets { 4.6 } else { 1.2 };
+        let open = |z: f64| {
+            let all = X::from_polygons_with_fill_rule(&m.slice_at_z(z), FillRule::NonZero);
+            let b = m.bounding_box().unwrap().max();
+            if cells.len() == 12 { square(0.0, 0.0, b[0], b[1]).area() - all.area() } else { X::from_polygons_with_fill_rule(&m.slice_at_z(0.3), FillRule::NonZero).area() - all.area() }
+        };
+        assert!(open(floor - 0.05) < 12.0, "a hole in the floor at {}: {}", floor - 0.05, open(floor - 0.05));
+        // It opens out as it rises, up to the full radius of 8 mm, and then stays as it is.
+        let o = [0.1, 1.0, 3.0, 6.0, 8.1, 20.0].map(|z| open(floor + z));
+        assert!(o[0] > 2000.0 && o.windows(2).take(4).all(|w| w[1] > w[0] + 5.0) && (o[5] - o[4]).abs() < 0.1, "{magnets} {across}: {o:?}");
+        // The walls keep their thickness half way up a side.
+        let wall = M::cube(d.wall - 0.02, 1.0, 10.0, false).translate(0.01, 20.0, 20.0);
+        assert!((volume(&wall.intersection(&m)) - volume(&wall)).abs() < 1e-6);
+        assert!(volume(&M::cube(1.0, 1.0, 10.0, false).translate(d.wall + 0.01, 20.0, 20.0).intersection(&m)) < 1e-6);
     }
 }
