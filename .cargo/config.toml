@@ -1,0 +1,7 @@
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[env]
+# Build the C++ engine against the static C runtime too, so the exe needs no
+# Visual C++ redistributable.
+_CL_ = "/MT"

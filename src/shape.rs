@@ -1,0 +1,161 @@
+//! Turning a piece's description into a solid. A tool holder is a flat block
+//! with simple shapes added, cut away and lettered.
+use crate::drawer::{Make, Piece};
+use case_studio::{solid::*, text};
+
+pub const ROUND: usize = 48;
+/// Lettering is cut this deep.
+pub const CARVE: f64 = 0.6;
+
+/// Simple shapes, placed by the middle of their base (z up) unless noted.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Prim {
+    /// Low corner, size.
+    Box([f64; 3], [f64; 3]),
+    /// Standing: middle of the base, radius to the corners, height, sides.
+    Up([f64; 3], f64, f64, usize),
+    /// Lying front to back: middle of the front end, radius, length, sides.
+    Along([f64; 3], f64, f64, usize),
+    /// A square post with a tapered tip: base, side, height.
+    Post([f64; 3], f64, f64),
+    /// A socket standing on its drive end: base, radius, height, square hole and its depth.
+    Socket([f64; 3], f64, f64, [f64; 2]),
+}
+impl Prim {
+    /// Its highest point.
+    pub fn top(&self) -> f64 {
+        match *self {
+            Prim::Box(a, s) => a[2] + s[2],
+            Prim::Up(a, _, h, _) | Prim::Post(a, _, h) | Prim::Socket(a, _, h, _) => a[2] + h,
+            Prim::Along(a, r, _, n) => a[2] + if n == 6 { r * cosd(30.0) } else { r },
+        }
+    }
+    pub fn solid(&self) -> M {
+        match *self {
+            Prim::Box(a, s) => if s.iter().any(|x| *x <= 0.0) { M::empty() } else { M::cube(s[0], s[1], s[2], false).translate(a[0], a[1], a[2]) },
+            Prim::Up(a, r, h, n) => cylinder(r, h, n).translate(a[0], a[1], a[2]),
+            Prim::Along(a, r, l, n) => cylinder(r, l, n).rotate(-90.0, 0.0, 0.0).translate(a[0], a[1], a[2]),
+            Prim::Post(a, s, h) => {
+                let tip = (s * 0.14).min(h / 3.0);
+                let sq = |k: f64| { let mut p = square_c(s, s); p = grow(&miter(&p, -0.6), 0.6, 16); if k < s { p.scale(k / s, k / s) } else { p } };
+                extrude(&sq(s), h - tip).union(&taper(&sq(s), tip, (s - 2.0 * tip) / s).translate(0.0, 0.0, h - tip)).translate(a[0], a[1], a[2])
+            }
+            Prim::Socket(a, r, h, [s, deep]) => cylinder(r, h, ROUND).difference(&M::cube(s, s, deep + 0.01, false).translate(-s / 2.0, -s / 2.0, -0.01)).translate(a[0], a[1], a[2]),
+        }
+    }
+}
+/// A line of lettering: middle, letter height, words, height of the face it is cut into.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Label { pub at: [f64; 2], pub size: f64, pub text: String, pub z: f64 }
+impl Label {
+    /// Sized to fit `w` by `size`; None if that would make it too small to print.
+    pub fn fit(text: &str, at: [f64; 2], w: f64, size: f64, z: f64) -> Option<Self> {
+        let text = clean(text);
+        if text.is_empty() { return None; }
+        let b = text::shape(&text, "Sans Bold", 10.0, ROUND as f64).1;
+        // The box of the letters, tails and all, against the room there is.
+        let size = (w / b[2].max(0.01) * 10.0).min(size / b[3].max(7.2) * 10.0);
+        (size >= 2.8).then_some(Label { at, size, text, z })
+    }
+    pub fn outline(&self) -> X {
+        let (loops, b) = text::shape(&self.text, "Sans Bold", self.size, ROUND as f64);
+        X::from_polygons_with_fill_rule(&loops, FillRule::NonZero).translate(self.at[0] - b[0] - b[2] / 2.0, self.at[1] - b[1] - b[3] / 2.0)
+    }
+    pub fn solid(&self) -> M { extrude(&self.outline(), CARVE + 1.0).translate(0.0, 0.0, self.z - CARVE) }
+}
+/// Only letters the built-in font has.
+pub fn clean(t: &str) -> String {
+    t.trim().chars().filter(|c| !c.is_control() && (*c == ' ' || text::shape(&c.to_string(), "Sans Bold", 10.0, 8.0).1[2] > 0.0)).collect()
+}
+
+/// A slice of a holder too long for the bed, joined to its neighbours by dovetails.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Slice { pub from: f64, pub to: f64, pub first: bool, pub last: bool }
+#[derive(Clone, PartialEq, Debug)]
+pub struct Block {
+    pub w: f64, pub d: f64, pub h: f64,
+    pub adds: Vec<Prim>, pub cuts: Vec<Prim>, pub labels: Vec<Label>,
+    pub tools: Vec<Prim>,
+    pub slice: Option<Slice>,
+}
+pub const TAB: f64 = 7.0;
+/// Room left between a tab and its socket, all round.
+const TAB_GAP: f64 = 0.15;
+fn tabs(w: f64, y: f64, more: f64) -> X {
+    let one = |x: f64| miter(&poly(&[[x - 4.0, y - 1.0], [x + 4.0, y - 1.0], [x + 4.0, y], [x + 6.5, y + TAB], [x - 6.5, y + TAB], [x - 4.0, y]]), more);
+    if w < 40.0 { return one(w / 2.0); }
+    one(w * 0.22).union(&one(w * 0.78))
+}
+impl Block {
+    pub fn new(w: f64, d: f64, h: f64) -> Self { Block { w, d, h, adds: vec![], cuts: vec![], labels: vec![], tools: vec![], slice: None } }
+    pub fn solid(&self) -> M {
+        let r = 3f64.min(self.w / 4.0).min(self.d / 4.0);
+        let plan = grow(&square(r, r, self.w - 2.0 * r, self.d - 2.0 * r), r, ROUND);
+        let mut all = vec![extrude(&plan, self.h)];
+        all.extend(self.adds.iter().map(Prim::solid));
+        let mut tools: Vec<M> = self.cuts.iter().map(Prim::solid).collect();
+        tools.extend(self.labels.iter().map(Label::solid));
+        let mut body = cut(union(&all), tools);
+        // Nothing added may reach past the edge, or pieces would not sit side by side.
+        if !self.adds.is_empty() { body = body.intersection(&extrude(&plan, 1000.0)); }
+        let Some(s) = &self.slice else { return body };
+        let far = 1e4;
+        let mut keep = square(-1.0, if s.first { -1.0 } else { s.from + 0.1 }, self.w + 2.0, 0.0f64.max(if s.last { self.d + 1.0 } else { s.to } - if s.first { -1.0 } else { s.from + 0.1 }));
+        if !s.last { keep = keep.union(&tabs(self.w, s.to, 0.0)); }
+        if !s.first { keep = keep.difference(&tabs(self.w, s.from, TAB_GAP)); }
+        body.intersection(&extrude(&keep, far).translate(0.0, 0.0, -1.0))
+    }
+}
+impl Make {
+    pub fn solid(&self) -> M { match self { Make::Bin(b) => b.solid(), Make::Block(b) => b.solid() } }
+}
+impl Piece {
+    /// Anything built in the piece's own frame, moved to its place in the drawer.
+    pub fn place(&self, m: &M) -> M {
+        let m = if let Some(long) = self.turned { m.rotate(0.0, 0.0, 90.0).translate(long, 0.0, 0.0) } else { m.clone() };
+        m.translate(self.at[0], self.at[1], 0.0)
+    }
+    pub fn tools(&self) -> Vec<M> {
+        match &self.make {
+            // Joined slices share their tools; the first one brings them.
+            Make::Block(b) if b.slice.as_ref().is_none_or(|s| s.first) => b.tools.iter().map(Prim::solid).collect(),
+            _ => vec![],
+        }
+    }
+}
+
+/// Places boxes in rows, back row first, spreading each row across the width.
+/// Returns the front left corner of each one placed; the rest did not fit.
+pub fn flow(items: &[[f64; 2]], w: f64, d: f64) -> Vec<[f64; 2]> {
+    let mut rows: Vec<(usize, usize, f64)> = Vec::new(); // first, count, depth
+    let (mut i, mut used) = (0, 0.0);
+    while i < items.len() {
+        let (mut n, mut x, mut deep) = (0, 0.0, 0f64);
+        while i + n < items.len() && x + items[i + n][0] <= w + 1e-6 {
+            x += items[i + n][0];
+            deep = deep.max(items[i + n][1]);
+            n += 1;
+        }
+        // A shallower row may still fit where this one does not.
+        while n > 0 && used + deep > d + 1e-6 {
+            n -= 1;
+            deep = items[i..i + n].iter().map(|b| b[1]).fold(0.0, f64::max);
+        }
+        if n == 0 { break; }
+        rows.push((i, n, deep));
+        used += deep;
+        i += n;
+    }
+    let between = ((d - used) / (rows.len() + 1) as f64).min(8.0);
+    let mut y = d - (d - used - between * (rows.len().max(1) - 1) as f64) / 2.0;
+    let mut out = Vec::new();
+    for (first, n, deep) in rows {
+        let row = &items[first..first + n];
+        let sum: f64 = row.iter().map(|b| b[0]).sum();
+        let gap = ((w - sum) / (n + 1) as f64).min(8.0);
+        let mut x = (w - sum - gap * (n - 1) as f64) / 2.0;
+        for b in row { out.push([x, y - deep]); x += b[0] + gap; }
+        y -= deep + between;
+    }
+    out
+}
