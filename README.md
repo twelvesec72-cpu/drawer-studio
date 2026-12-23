@@ -2,22 +2,27 @@
 
 <p align="center">
   <b>Turn a messy tool drawer into 3D-printed bins and holders that fit it exactly.</b><br>
-  Runs on your own PC. No account, no cloud, no CAD skills.
+  Lay out the whole drawer, see it in 3D, and print it. No account, no cloud, no CAD skills.
 </p>
 
 ![A red tool drawer filled with printed holders for wrenches, sockets, bits and screwdrivers, and labelled bins](docs/hero.jpg)
 
-| | |
+| Fill the drawer with | |
 | --- | --- |
-| **Fits your drawer** | Enter its size and draw the layout on a plan |
-| **Bins in any shape** | Rounded inside, with dividers and labels |
-| **Holders for real tools** | Sockets, wrenches, screwdrivers, pliers, bits, drills and hex keys |
-| **Pockets from a photo** | Photograph a tool on a sheet of paper and get an insert cut to its shape |
-| **Hidden magnets** | Sealed into the bases, so nothing slides |
-| **Fits your printer** | Anything bigger than the bed is split for you |
+| **[Bins](#bins-that-are-easy-to-empty)** | Any shape, rounded inside, with dividers, scoops and labels |
+| **[Sockets](#a-place-for-every-tool)** | 1/4, 3/8 and 1/2 inch drive, standing or lying down |
+| **[Wrenches](#a-place-for-every-tool)** | On edge or flat, with the size beside each one |
+| **[Screwdrivers and pliers](#a-place-for-every-tool)** | Cradles and slots, sized to yours |
+| **[Bits, drills and hex keys](#a-place-for-every-tool)** | Standing in rows, or drills lying down |
+| **[Anything else](#pockets-for-odd-shaped-tools)** | Pockets cut from a photo of the tool |
+
+| And for the whole drawer | |
+| --- | --- |
+| **[Hidden magnets](#magnets-that-hold-it-all-still)** | Sealed into the bases, so nothing slides |
+| **[Fits your printer](#made-for-your-printer)** | Anything bigger than the bed is split for you |
 | **mm or inches** | Type `560 mm`, `3/8 in` or `22 1/16` |
 
-**[Get started](#get-started)** · **[Printing](#printing)** · **[How it works](#how-it-works)**
+**[Get started](#get-started)** · **[Every feature](#every-feature)** · **[Printing](#printing)** · **[How it works](#how-it-works)**
 
 ## Draw it, fill it, print it
 
@@ -29,14 +34,14 @@
 4. **Download** one area, or everything as a zip with a print list.
 
 An area marked **!** has a problem, such as tools too tall for the drawer to close. Click it
-to see what is wrong.
+to see what is wrong and how to fix it.
 
 ## Bins that are easy to empty
 
 <table>
 <tr>
 <td width="55%"><img src="docs/bins.jpg" alt="Labelled bins packed together, one of them L-shaped"></td>
-<td><b>No sharp corners inside.</b><br><br>The floor curves up into every wall and divider, so screws slide out instead of getting stuck. You set the radius.<br><br>Bins can be rectangles, L or T shapes. Add dividers, a curved scoop at the front, and a label for each compartment.</td>
+<td><b>No sharp corners inside.</b><br><br>The floor curves up into every wall and divider, so screws slide out instead of getting stuck. You set the radius.<br><br>Bins can be rectangles, L or T shapes. A rectangle takes up to 12 × 12 compartments, each with its own label, and any bin can have a curved scoop at the front.</td>
 </tr>
 </table>
 
@@ -48,15 +53,15 @@ to see what is wrong.
 <td width="50%"><img src="docs/wrenches.jpg" alt="Seven combination wrenches on edge in a labelled rack"></td>
 </tr>
 <tr>
-<td><b>Sockets.</b> On posts, or lying down when the drawer is shallow. 1/4, 3/8 and 1/2 inch drive.</td>
-<td><b>Wrenches.</b> On edge to save room, or lying flat.</td>
+<td><b>Sockets.</b> Regular or deep, 1/4, 3/8 and 1/2 inch drive. On posts, or lying down when the drawer is shallow.</td>
+<td><b>Wrenches.</b> 6 to 24 mm and 1/4 to 1 inch. On edge to save room, or lying flat.</td>
 </tr>
 <tr>
 <td width="50%"><img src="docs/long.jpg" alt="Five screwdrivers in cradles, with handles at alternate ends"></td>
 <td width="50%"><img src="docs/bits.jpg" alt="Holders for screwdriver bits, drills and hex keys"></td>
 </tr>
 <tr>
-<td><b>Screwdrivers and pliers.</b> Screwdriver handles alternate, so more fit side by side.</td>
+<td><b>Screwdrivers and pliers.</b> Enter how many and how big. Screwdriver handles alternate, so more fit side by side.</td>
 <td><b>Bits, drills and hex keys.</b> Drills can stand or lie down.</td>
 </tr>
 </table>
@@ -64,34 +69,27 @@ to see what is wrong.
 Pick sizes from the lists, in metric or inch. Sockets, wrenches, drills and hex keys get
 their size marked beside them.
 
-## Take a photo, get an insert
+## Pockets for odd-shaped tools
 
-![An orange insert with pockets cut to the outlines of two wrenches and a pair of pliers, with round-ended cut-outs for fingers](docs/traced.jpg)
+<table>
+<tr>
+<td width="50%"><img src="docs/traced.jpg" alt="An insert with pockets cut to the outlines of two wrenches and a pair of pliers, with cut-outs for fingers"></td>
+<td width="50%"><img src="docs/photo.png" alt="The photo screen: two wrenches on a sheet of paper with their outlines drawn in pink"></td>
+</tr>
+</table>
 
 For tools that no size chart covers, choose **Traced tools** and click **From a photo**.
 
-![The photo screen: two wrenches on a sheet of paper with their outlines drawn in pink, and boxes for name, thickness and length](docs/photo.png)
-
 1. **Lay** the tools on Letter paper, with space between them. A 3 × 5, 4 × 6 or 5 × 8 inch index card works for small ones.
 2. **Photograph** them from straight above, with all four corners of the paper in the picture.
-3. **Check** the corners and the outlines the app draws. Drag points, add them, remove them, or straighten a run of them.
+3. **Check** the outlines the app draws. Drag, add or remove points to fix them, and place the finger holes.
 4. **Type** each tool's thickness, which a photo can't show. Type its measured length too, for an exact size.
 
-### One tool, or a whole tray
+Add one tool to a single square and the area grows to fit it. In a bigger area, **Arrange
+tools** lets you move and turn them freely, and warns you about overlaps and edges.
 
-- **One tool:** click a single square and add the tool. The area grows to the fewest squares that hold it, and changes as you turn the tool. Drag it on the plan to move it.
-- **A tray:** drag out a bigger area, add your tools, and click **Arrange tools**. Drag them wherever you like. The round handle turns a tool, catching at every 45° and stopping anywhere between.
-
-Nothing is blocked. The app warns you when tools overlap, reach the edge, or an area runs into
-another one. Finger holes may overlap, so two tools can share one.
-
-Finger holes can be round, oval or pill-shaped, and you can drag, stretch and turn them.
-Traced tools are saved, so you can use them in any drawer. Real-size SVG outlines work too,
-such as the ones [Tracefinity](https://github.com/tracefinity/tracefinity) makes.
-
-- **Light matters.** Soft, even light gives the cleanest outlines. Chrome and hard shadows often need a few points fixed by hand.
-- **Sharper tracing** is an optional 179 MB download that handles chrome and shadows better. The app fetches it once, when you ask.
-- **Photos never leave your PC.**
+Soft, even light gives the cleanest outlines; chrome and hard shadows often need a few points
+fixed by hand. Photos never leave your PC.
 
 ## Magnets that hold it all still
 
@@ -106,6 +104,72 @@ height to pause the print at.
 3. Carry on. The next layers close over them.
 
 Magnets hold only in a steel drawer.
+
+## Made for your printer
+
+- **Too big for the bed?** Big bins become separate bins, and long holders are split with dovetails that join them.
+- **No supports.** Every file is already the right way up.
+- **A print list** comes with the zip: what each file is, how many to print, its size, and where to pause for magnets.
+- **Small test prints** let you check the fit on your printer before you commit to a whole drawer.
+
+## Every feature
+
+<details>
+<summary><b>Layout and drawer</b></summary>
+
+- Drawers from 80 × 80 mm up to 1500 × 1000 mm, and up to 400 mm high.
+- Drag to make areas, stretch them, and cut squares out of them. Choose how big a plan square is.
+- Set the gap between pieces and round the edge of the drawer.
+- Undo up to 100 steps.
+- Save a layout for each drawer, and open one by dropping it on the window.
+- An example drawer to start from.
+
+</details>
+<details>
+<summary><b>Bins</b></summary>
+
+- Rectangles, or any joined-up shape on the plan.
+- Up to 12 × 12 compartments in a rectangle, with a label for each.
+- Curved scoop at the front.
+- Set the height, wall thickness and inside corner radius.
+
+</details>
+<details>
+<summary><b>Tool holders</b></summary>
+
+- **Sockets:** 1/4 inch drive (4–14 mm, 5/32–9/16 in), 3/8 (6–22 mm, 1/4–7/8 in) and 1/2 (10–32 mm, 3/8–1-1/4 in). Regular or deep, on posts or lying down, with the spacing you choose.
+- **Combination wrenches:** 6–24 mm and 1/4–1 in, on edge or flat.
+- **Screwdrivers:** up to 40, for the length and handle width you enter.
+- **Pliers:** up to 40, on edge or flat.
+- **1/4 inch hex bits:** up to 400.
+- **Drills:** 1–13 mm and 1/16–1/2 in, standing or lying down.
+- **Hex keys:** 1.5–12 mm and 1/16–3/8 in.
+- One **Looseness** setting for every hole, slot and post.
+
+</details>
+<details>
+<summary><b>Traced tools</b></summary>
+
+- Trace several tools from one photo.
+- Drag points, add them, remove them, or straighten a run of them.
+- Round, oval or pill-shaped finger holes that you can drag, stretch and turn. Two tools can share one.
+- Turn a tool to any angle, with a catch at every 45°.
+- Set how deep the pockets are, and whether rings keep a post in the middle.
+- Your tools are saved, so you can use them in any drawer.
+- Real-size SVG outlines work too, such as the ones [Tracefinity](https://github.com/tracefinity/tracefinity) makes.
+- **Sharper tracing** is an optional 179 MB download that handles chrome and shadows better. The app fetches it once, when you ask.
+
+</details>
+<details>
+<summary><b>Magnets, view and files</b></summary>
+
+- Round magnets 3–20 mm across and 1–5 mm thick, up to 2 or 4 in each piece.
+- Turn, pan and zoom the 3D view, look from above, and show or hide the tools.
+- Counts of the pieces and magnets you need, and of squares still empty.
+- STL files for one area or the whole drawer.
+- Works offline, in one file, with nothing to install.
+
+</details>
 
 ## Get started
 
