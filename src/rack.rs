@@ -1,7 +1,7 @@
 //! What all the tool holders share: laying items out on blocks that fill an
 //! area, whichever way round takes more, and racks for flat tools.
 use crate::drawer::{left_out, share, Drawer, Made, Make, Piece, Room};
-use crate::shape::{flow, Block, Label, Prim, Slice, TAB};
+use crate::shape::{flow, Block, Label, Prim, TAB};
 use case_studio::text;
 
 /// Something to place: the ground it takes, its size label, and how many tools it is.
@@ -9,7 +9,7 @@ pub struct Item { pub size: [f64; 2], pub name: String, pub count: usize }
 /// Depth of the strip in front of an item for its label.
 pub const STRIP: f64 = 9.0;
 /// Kept clear along the edges of a block.
-const RIM: f64 = 2.0;
+pub(crate) const RIM: f64 = 2.0;
 
 /// The least width a label needs to be printable.
 pub fn label_w(name: &str) -> f64 { text::shape(name, "Sans Bold", 10.0, 16.0).1[2] * 0.3 + 1.5 }
@@ -18,7 +18,7 @@ pub fn label(b: &mut Block, name: &str, at: [f64; 2], w: f64) {
 }
 
 /// Rooms seen along the tools: where, across, along, and how many slices along.
-fn rooms(d: &Drawer, e: [i64; 4], turned: bool, joined: bool) -> Option<Vec<(Room, usize)>> {
+pub(crate) fn rooms(d: &Drawer, e: [i64; 4], turned: bool, joined: bool) -> Option<Vec<(Room, usize)>> {
     if !joined { return Some(d.rooms(e)?.into_iter().map(|r| (r, 1)).collect()); }
     let (across, along) = if turned { (e[3], e[2]) } else { (e[2], e[3]) };
     let size = |n: i64| { let r = d.room(if turned { [0, 0, along, n] } else { [0, 0, n, along] }); if turned { (r.d, r.w) } else { (r.w, r.d) } };
@@ -59,11 +59,7 @@ pub fn lay(d: &Drawer, e: [i64; 4], h: f64, joined: bool, items: &dyn Fn(f64) ->
             wait.drain(..spots.len());
             if let Some(m) = d.magnet() { b.make_room(m); }
             let top = b.tools.iter().chain(&b.adds).map(Prim::top).fold(b.h, f64::max);
-            for k in 0..*slices {
-                let mut b = b.clone();
-                let at = |k: usize| s[1] * k as f64 / *slices as f64;
-                if *slices > 1 { b.slice = Some(Slice { from: at(k), to: at(k + 1), first: k == 0, last: k + 1 == *slices }); }
-                b.place_magnets();
+            for b in b.slices(*slices) {
                 made.pieces.push(Piece { make: Make::Block(b), at: room.at, turned: turned.then_some(s[1]), top });
             }
         }

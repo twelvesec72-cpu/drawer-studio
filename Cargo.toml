@@ -1,6 +1,6 @@
 [package]
 name = "drawer-studio"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 description = "Fill a tool drawer with bins and tool holders that fit it, and print them."
@@ -21,7 +21,12 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 eframe = { version = "0.38.1", default-features = false, features = ["wgpu_no_default_features", "default_fonts", "accesskit", "clipboard"] }
 rfd = { version = "0.18", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+# Tracing tools in photos.
+tract-onnx = "0.22"
+tract-linalg = { version = "0.22", features = ["multithread-mm"] }
+sha2 = "0.10"
+usvg = { version = "0.51", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 
 [build-dependencies]
 winresource = "0.1.34"

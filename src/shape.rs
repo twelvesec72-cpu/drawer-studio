@@ -57,25 +57,40 @@ pub enum Prim {
     Post([f64; 3], f64, f64),
     /// A socket standing on its drive end: base, radius, height, square hole and its depth.
     Socket([f64; 3], f64, f64, [f64; 2]),
+    /// Any outline, standing: where its 0, 0 goes, its loops, its height, and a slope round the top that opens it out.
+    /// One with a slope is a pocket, and is cut a little past its top.
+    Outline { at: [f64; 3], loops: Vec<Vec<V2>>, h: f64, bevel: f64 },
 }
 impl Prim {
     /// Its lowest point.
     pub fn bottom(&self) -> f64 {
-        match *self { Prim::Box(a, _) | Prim::Up(a, ..) | Prim::Post(a, ..) | Prim::Socket(a, ..) => a[2], Prim::Along(a, r, ..) => a[2] - r }
+        match *self { Prim::Box(a, _) | Prim::Up(a, ..) | Prim::Post(a, ..) | Prim::Socket(a, ..) | Prim::Outline { at: a, .. } => a[2], Prim::Along(a, r, ..) => a[2] - r }
     }
     fn lift(&mut self, by: f64) {
-        match self { Prim::Box(a, _) | Prim::Up(a, ..) | Prim::Post(a, ..) | Prim::Socket(a, ..) | Prim::Along(a, ..) => a[2] += by }
+        match self { Prim::Box(a, _) | Prim::Up(a, ..) | Prim::Post(a, ..) | Prim::Socket(a, ..) | Prim::Along(a, ..) | Prim::Outline { at: a, .. } => a[2] += by }
     }
     /// Its highest point.
     pub fn top(&self) -> f64 {
         match *self {
             Prim::Box(a, s) => a[2] + s[2],
-            Prim::Up(a, _, h, _) | Prim::Post(a, _, h) | Prim::Socket(a, _, h, _) => a[2] + h,
+            Prim::Up(a, _, h, _) | Prim::Post(a, _, h) | Prim::Socket(a, _, h, _) | Prim::Outline { at: a, h, .. } => a[2] + h,
             Prim::Along(a, r, _, n) => a[2] + if n == 6 { r * cosd(30.0) } else { r },
         }
     }
     pub fn solid(&self) -> M {
         match *self {
+            Prim::Outline { at, ref loops, h, bevel } => {
+                let x = X::from_polygons_with_fill_rule(loops, FillRule::NonZero);
+                if bevel <= 0.0 { return extrude(&x, h).translate(at[0], at[1], at[2]); }
+                // In steps of a layer, which is how it prints anyway.
+                let n = (bevel / 0.2).round().max(1.0) as usize;
+                let mut all = vec![extrude(&x, h + 1.0)];
+                for k in 1..=n {
+                    let up = bevel * k as f64 / n as f64;
+                    all.push(extrude(&grow(&x, up, 32), 1.0 + bevel - up + bevel / n as f64).translate(0.0, 0.0, h - bevel + up - bevel / n as f64));
+                }
+                union(&all).translate(at[0], at[1], at[2])
+            }
             Prim::Box(a, s) => if s.iter().any(|x| *x <= 0.0) { M::empty() } else { M::cube(s[0], s[1], s[2], false).translate(a[0], a[1], a[2]) },
             Prim::Up(a, r, h, n) => cylinder(r, h, n).translate(a[0], a[1], a[2]),
             Prim::Along(a, r, l, n) => cylinder(r, l, n).rotate(-90.0, 0.0, 0.0).translate(a[0], a[1], a[2]),
@@ -90,7 +105,7 @@ impl Prim {
 }
 /// A line of lettering: middle, letter height, words, height of the face it is cut into.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Label { pub at: [f64; 2], pub size: f64, pub text: String, pub z: f64 }
+pub struct Label { pub at: [f64; 2], pub size: f64, pub text: String, pub z: f64, pub turn: f64 }
 impl Label {
     /// Sized to fit `w` by `size`; None if that would make it too small to print.
     pub fn fit(text: &str, at: [f64; 2], w: f64, size: f64, z: f64) -> Option<Self> {
@@ -99,11 +114,11 @@ impl Label {
         let b = text::shape(&text, "Sans Bold", 10.0, ROUND as f64).1;
         // The box of the letters, tails and all, against the room there is.
         let size = (w / b[2].max(0.01) * 10.0).min(size / b[3].max(7.2) * 10.0);
-        (size >= 2.8).then_some(Label { at, size, text, z })
+        (size >= 2.8).then_some(Label { at, size, text, z, turn: 0.0 })
     }
     pub fn outline(&self) -> X {
         let (loops, b) = text::shape(&self.text, "Sans Bold", self.size, ROUND as f64);
-        X::from_polygons_with_fill_rule(&loops, FillRule::NonZero).translate(self.at[0] - b[0] - b[2] / 2.0, self.at[1] - b[1] - b[3] / 2.0)
+        X::from_polygons_with_fill_rule(&loops, FillRule::NonZero).translate(-b[0] - b[2] / 2.0, -b[1] - b[3] / 2.0).rotate(self.turn).translate(self.at[0], self.at[1])
     }
     pub fn solid(&self) -> M { extrude(&self.outline(), CARVE + 1.0).translate(0.0, 0.0, self.z - CARVE) }
 }
@@ -143,6 +158,16 @@ impl Block {
         self.h += by;
         for p in self.adds.iter_mut().chain(&mut self.cuts).chain(&mut self.tools) { p.lift(by); }
         for l in &mut self.labels { l.z += by; }
+    }
+    /// Cut into this many lengths, with its magnets put in each.
+    pub fn slices(&self, n: usize) -> Vec<Block> {
+        let at = |k: usize| self.d * k as f64 / n as f64;
+        (0..n).map(|k| {
+            let mut b = self.clone();
+            if n > 1 { b.slice = Some(Slice { from: at(k), to: at(k + 1), first: k == 0, last: k + 1 == n }); }
+            b.place_magnets();
+            b
+        }).collect()
     }
     /// Puts magnets in the corners of this piece, clear of its dovetails.
     pub fn place_magnets(&mut self) {

@@ -1,4 +1,5 @@
 //! Drives the real window with no screen. Pictures go to target/shots.
+mod made;
 use drawer_studio::{app::App, bin::Bin, drawer::*, settings};
 use eframe::egui::{self, accesskit::Role, pos2, vec2, Key, Pos2};
 use egui_kittest::{kittest::Queryable, Harness};
@@ -25,7 +26,7 @@ fn settle(h: &mut H) {
 fn until(h: &mut H, what: &str, ok: impl Fn(&App) -> bool) {
     let t = Instant::now();
     while !ok(h.state()) {
-        assert!(t.elapsed() < Duration::from_secs(20), "waited too long for {what}: {:?}", h.state().error);
+        assert!(t.elapsed() < Duration::from_secs(90), "waited too long for {what}: {:?}", h.state().error);
         std::thread::sleep(Duration::from_millis(10));
         h.step();
     }
@@ -151,7 +152,7 @@ fn drawing_areas() {
 fn every_kind_of_area() {
     let mut h = empty([1440.0, 1500.0]);
     drag(&mut h, (1, 1), (9, 7));
-    for (name, expect) in [("Sockets", "Deep sockets"), ("Wrenches", "Lay them flat"), ("Long tools", "Longest one"), ("Bits and keys", "How many"), ("Bin", "Scoop")] {
+    for (name, expect) in [("Sockets", "Deep sockets"), ("Wrenches", "Lay them flat"), ("Long tools", "Longest one"), ("Bits and keys", "How many"), ("Traced tools", "Your tools"), ("Bin", "Scoop")] {
         kind(&mut h, name);
         assert_eq!(h.state().d.areas[0].what.name(), name);
         assert!(seen(&h, expect), "{name} has no {expect}");
@@ -183,6 +184,275 @@ fn every_kind_of_area() {
     click(&mut h, Role::CheckBox, "Lay them down");
     assert!(h.query_by_label_contains("Too tall").is_none());
     shot(&mut h, "kind-drills");
+    no_error(&h);
+}
+
+/// An outline from a file to a finished pocket, kept for the next time.
+#[test]
+fn traced_tools() {
+    let dir = std::env::temp_dir().join(format!("ds-traced-{}", std::process::id()));
+    let (keep, out) = (dir.join("settings"), dir.join("out"));
+    std::fs::create_dir_all(&out).unwrap();
+    let svg = dir.join("my_pliers.svg");
+    std::fs::write(&svg, r##"<svg xmlns="http://www.w3.org/2000/svg" width="62mm" height="182mm" viewBox="-31 -91 62 182"><path d="M0-90C8-88 12-60 12-45 28-20 30 30 26 90L14 90C16 40 12 10 0-10-12 10-16 40-14 90L-26 90C-30 30-28-20-12-45-12-60-8-88 0-90Z"/></svg>"##).unwrap();
+    let mut h = start(Some(keep.clone()), [1440.0, 1500.0]);
+    h.state_mut().save_to = Some(out.clone());
+    h.state_mut().d.areas.clear();
+    settle(&mut h);
+    drag(&mut h, (0, 0), (4, 5));
+    kind(&mut h, "Traced tools");
+    assert!(h.query_by_label_contains("Add a tool to this area").is_some());
+    h.state_mut().open_tool(svg);
+    until(&mut h, "the outline", |a| a.library.len() == 1);
+    let tool = |h: &H| { let What::Traced(t) = &h.state().d.areas[0].what else { panic!() }; t.tools.clone() };
+    assert_eq!((tool(&h).len(), tool(&h)[0].name.as_str()), (1, "my pliers"));
+    assert!((tool(&h)[0].size()[1] - 180.0).abs() < 0.1);
+    assert_eq!(h.state().news(0).unwrap(), &(None, 1));
+    shot(&mut h, "traced");
+    // The measured length scales it all, and the library follows.
+    let wide = tool(&h)[0].size()[0];
+    enter(&mut h, "Length", "190");
+    let s = tool(&h)[0].clone();
+    assert!((s.size()[1] - 190.0).abs() < 0.01 && (s.size()[0] - wide * 190.0 / 180.0).abs() < 0.02, "{:?}", s.size());
+    enter(&mut h, "Thickness", "12");
+    assert_eq!(tool(&h)[0].thick, 12.0);
+    assert_eq!(h.state().library.iter().next(), Some(&tool(&h)[0].shape));
+    // Finger holes: one comes with it; another, made round, then taken out.
+    assert_eq!((tool(&h)[0].fingers.len(), tool(&h)[0].fingers[0].kind), (1, 2));
+    click(&mut h, Role::Button, "Size");
+    enter(&mut h, "Hole width", "26");
+    assert_eq!(tool(&h)[0].fingers[0].wide, 26.0);
+    click(&mut h, Role::Button, "Oval");
+    assert_eq!(tool(&h)[0].fingers[0].kind, 1);
+    shot(&mut h, "traced-hole");
+    click(&mut h, Role::Button, "Add");
+    assert_eq!(tool(&h).len(), 2);
+    shot(&mut h, "traced-two");
+    click(&mut h, Role::DisclosureTriangle, "Fit & bins");
+    click(&mut h, Role::Button, "Save test prints (.zip)");
+    until(&mut h, "the test prints", |a| a.status.starts_with("Saved"));
+    let mut z = zip::ZipArchive::new(std::fs::File::open(out.join("drawer_test_prints.zip")).unwrap()).unwrap();
+    let mut b = Vec::new();
+    std::io::Read::read_to_end(&mut z.by_name("test - tool outline.stl").unwrap(), &mut b).unwrap();
+    stl("tool outline", &b);
+    // Closed and opened again: the drawer and the tools are still there.
+    let was = h.state().d.clone();
+    eframe::App::on_exit(h.state_mut());
+    drop(h);
+    let mut h = start(Some(keep.clone()), [1440.0, 1500.0]);
+    assert_eq!((h.state().d.clone(), h.state().library.len()), (was.clone(), 1));
+    // Deleting takes two clicks, and leaves the drawer alone.
+    h.state_mut().sel = Some(0);
+    settle(&mut h);
+    click(&mut h, Role::Button, "Delete");
+    assert_eq!(h.state().library.len(), 1);
+    click(&mut h, Role::Button, "Delete it");
+    assert_eq!((h.state().library.len(), h.state().d.clone()), (0, was));
+    assert_eq!(std::fs::read_dir(keep.join("tools")).unwrap().count(), 0);
+    no_error(&h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Photo to pocket: the paper, the tools on it, an outline put right, and an area with them in.
+#[test]
+fn from_a_photo() {
+    let dir = std::env::temp_dir().join(format!("ds-photo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("tools.jpg");
+    let sheet = drawer_studio::photo::SHEETS[0].1;
+    let bar = |l: f64| vec![[-9.0, -l], [9.0, -l], [9.0, l], [-9.0, l]];
+    // A spanner, a red bar in two pieces, and a green thing to leave out.
+    let things = [
+        made::Thing { at: made::turned(&made::spanner(), 10.0, [60.0, 140.0]), colour: [38.0, 40.0, 44.0] },
+        made::Thing { at: made::turned(&bar(30.0), 0.0, [130.0, 180.0]), colour: [178.0, 40.0, 34.0] },
+        made::Thing { at: made::turned(&bar(25.0), 0.0, [130.0, 119.0]), colour: [178.0, 40.0, 34.0] },
+        made::Thing { at: made::turned(&bar(10.0), 0.0, [185.0, 60.0]), colour: [30.0, 110.0, 60.0] },
+    ];
+    let c = [[190.0, 160.0], [1310.0, 130.0], [1370.0, 1560.0], [140.0, 1600.0]];
+    made::photo([1500, 1760], sheet, c, &things).save(&file).unwrap();
+    let mut h = empty([1440.0, 1000.0]);
+    drag(&mut h, (0, 0), (4, 5));
+    kind(&mut h, "Traced tools");
+    h.state_mut().open_photo(file.clone());
+    until(&mut h, "the photo", |a| a.photo.is_some());
+    h.run_steps(4);
+    shot(&mut h, "photo-paper");
+    // A corner pulled away, and put back where it belongs.
+    let pull = |h: &mut H, a: Pos2, b: Pos2, name: Option<&str>| {
+        h.hover_at(a); h.run_steps(1); h.drag_at(a); h.run_steps(2);
+        for k in 1..=4 { h.hover_at(a + (b - a) * k as f32 / 4.0); h.run_steps(1); }
+        if let Some(n) = name { shot(h, n); }
+        h.drop_at(b);
+        h.run_steps(3);
+    };
+    let was = h.state().photo.as_ref().unwrap().corners;
+    for i in 0..4 { assert!((was[i][0] - c[i][0]).hypot(was[i][1] - c[i][1]) < 3.0, "{was:?}"); }
+    let from = h.state().photo.as_ref().unwrap().screen(was[2]);
+    pull(&mut h, from, from + vec2(-60.0, -40.0), Some("photo-corner"));
+    let now = h.state().photo.as_ref().unwrap().corners;
+    assert!(now[2][0] < was[2][0] - 40.0 && now[0] == was[0], "{now:?}");
+    let off = h.state().photo.as_ref().unwrap().screen(now[2]);
+    pull(&mut h, off, from, None);
+    let now = h.state().photo.as_ref().unwrap().corners;
+    assert!((now[2][0] - was[2][0]).abs() < 2.0 && (now[2][1] - was[2][1]).abs() < 2.0, "{now:?} {was:?}");
+    // Another sheet from the list, and back.
+    click(&mut h, Role::ComboBox, "The tools are lying on");
+    shot(&mut h, "photo-sheets");
+    click(&mut h, Role::Button, "Index card, 4 × 6 in");
+    assert_eq!(h.state().photo.as_ref().unwrap().sheet, 2);
+    click(&mut h, Role::ComboBox, "The tools are lying on");
+    click(&mut h, Role::Button, "Letter paper, 8 1/2 × 11 in");
+    h.get_by_role_and_label(Role::Button, "Trace the tools").click();
+    h.run_steps(2);
+    until(&mut h, "the outlines", |a| !a.photo.as_ref().unwrap().cuts.is_empty());
+    assert_eq!(h.state().photo.as_ref().unwrap().cuts.len(), 4);
+    shot(&mut h, "photo-tools");
+    // Clicked in the photo: all but the two red pieces are left out, and those are joined.
+    let y = |h: &H, i: usize| h.state().photo.as_ref().unwrap().cuts[i].shape.size();
+    let find = |h: &H, long: f64| (0..h.state().photo.as_ref().unwrap().cuts.len()).find(|i| (y(h, *i)[1] - long).abs() < 1.0).unwrap_or_else(|| panic!("nothing {long} long"));
+    let press = |h: &mut H, pos: Pos2| {
+        h.hover_at(pos); h.run_steps(1);
+        for pressed in [true, false] { h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }); h.run_steps(1); }
+        h.run_steps(3);
+    };
+    let (long, small) = (find(&h, 120.0), find(&h, 20.0));
+    for i in [long, small] { let p = h.state().photo.as_ref().unwrap().at(i); press(&mut h, p); assert!(!h.state().photo.as_ref().unwrap().cuts[i].on); }
+    click(&mut h, Role::Button, "Join these into one");
+    assert_eq!(h.state().photo.as_ref().unwrap().cuts.len(), 3);
+    let red = find(&h, 116.0);
+    let long = find(&h, 120.0);
+    let p = h.state().photo.as_ref().unwrap().at(long);
+    press(&mut h, p);
+    let p = h.get_by_role_and_label(Role::TextInput, &format!("Name of tool {}", long + 1)).rect().center();
+    press(&mut h, p);
+    h.event(egui::Event::Text("Spanner".into()));
+    h.run_steps(3);
+    // The outline put right over the photo: a point pulled out, then undone.
+    let n = (0..3).filter(|i| h.state().photo.as_ref().unwrap().cuts[*i].on && *i < red).count();
+    h.get_all_by_role_and_label(Role::Button, "Fix outline").nth(n).unwrap().click();
+    h.run_steps(6);
+    shot(&mut h, "photo-fix");
+    let v = h.state().photo.as_ref().unwrap().cuts[red].shape.loops[0][0];
+    let a = h.state().photo.as_ref().unwrap().editor.as_ref().unwrap().screen(v);
+    pull(&mut h, a, a + vec2(30.0, 20.0), None);
+    let there = |h: &H| h.state().photo.as_ref().unwrap().cuts[red].shape.loops[0].contains(&v);
+    assert!(!there(&h));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    assert!(there(&h));
+    click(&mut h, Role::Button, "Done");
+    click(&mut h, Role::Button, "Add 2 to your tools");
+    assert!(h.state().photo.is_none());
+    let What::Traced(t) = &h.state().d.areas[0].what else { panic!() };
+    let mut names: Vec<(&str, f64)> = t.tools.iter().map(|t| (t.name.as_str(), t.size()[1].round())).collect();
+    names.sort_by(|a, b| a.0.cmp(b.0));
+    assert_eq!((names[1], names.len(), h.state().library.len()), (("Spanner", 120.0), 2, 2));
+    settle(&mut h);
+    shot(&mut h, "photo-done");
+    no_error(&h);
+    // Something else by the same name says so, and changes nothing.
+    std::fs::write(&file, b"not a photo").unwrap();
+    h.state_mut().open_photo(file);
+    until(&mut h, "the refusal", |a| a.error.is_some());
+    assert!(h.state().photo.is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Putting an outline right with the mouse.
+#[test]
+fn fixing_an_outline() {
+    use drawer_studio::{library::{Finger, Shape}, traced::Traced};
+    let mut h = empty([1440.0, 1100.0]);
+    // A bar with a dent in one long side, 20 by 120.
+    let p = [[-10.0, -60.0], [10.0, -60.0], [10.0, -20.0], [5.0, -10.0], [6.0, 5.0], [10.0, 20.0], [10.0, 60.0], [-10.0, 60.0]];
+    let s = Shape { name: "Bar".into(), loops: vec![p.to_vec()], thick: 10.0, fingers: vec![Finger { kind: 2, at: [0.0, 40.0], long: 38.0, wide: 14.0, turn: 0.0 }] };
+    let cells = (0..5).flat_map(|r| (0..4).map(move |c| (c, r))).collect();
+    h.state_mut().library.add(s.clone());
+    h.state_mut().d.areas = vec![Area { cells, what: What::Traced(Traced { tools: vec![s.into()], ..Default::default() }) }];
+    h.state_mut().sel = Some(0);
+    pause(&mut h);
+    click(&mut h, Role::Button, "Edit");
+    click(&mut h, Role::Button, "Edit outline and holes");
+    let tool = |h: &H| { let What::Traced(t) = &h.state().d.areas[0].what else { panic!() }; t.tools[0].shape.clone() };
+    let at = |h: &H, p: [f64; 2]| h.state().editor.as_ref().expect("the editor is open").screen(p);
+    let press = |h: &mut H, pos: Pos2, button: egui::PointerButton, modifiers: egui::Modifiers| {
+        h.hover_at(pos);
+        h.run_steps(1);
+        for pressed in [true, false] { h.event(egui::Event::PointerButton { pos, button, pressed, modifiers }); h.run_steps(1); }
+        settle(h);
+    };
+    let pull = |h: &mut H, a: Pos2, b: Pos2| {
+        h.hover_at(a); h.run_steps(1); h.drag_at(a); h.run_steps(2);
+        for k in 1..=4 { h.hover_at(a + (b - a) * k as f32 / 4.0); h.run_steps(1); }
+        h.drop_at(b);
+        settle(h);
+        pause(h);
+    };
+    let (left, right, none) = (egui::PointerButton::Primary, egui::PointerButton::Secondary, egui::Modifiers::NONE);
+    shot(&mut h, "outline");
+    // A point goes where it is dragged.
+    let (a, b) = (at(&h, p[6]), at(&h, [14.0, 64.0]));
+    pull(&mut h, a, b);
+    let v = tool(&h).loops[0][6];
+    assert!((v[0] - 14.0).abs() < 0.3 && (v[1] - 64.0).abs() < 0.3, "{v:?}");
+    assert_eq!(h.state().library.iter().next(), Some(&tool(&h)), "the library follows");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+    settle(&mut h);
+    assert_eq!(tool(&h).loops[0], p.to_vec());
+    assert_eq!(h.state().library.iter().next(), Some(&tool(&h)));
+    // A click on the line adds one; a drag from it pulls it out.
+    let a = at(&h, [-10.0, 0.0]);
+    press(&mut h, a, left, none);
+    assert_eq!(tool(&h).loops[0].len(), 9);
+    assert!((tool(&h).loops[0][8][0] + 10.0).abs() < 1e-6 && tool(&h).loops[0][8][1].abs() < 0.3);
+    let (a, b) = (at(&h, [-10.0, 30.0]), at(&h, [-16.0, 30.0]));
+    pull(&mut h, a, b);
+    assert_eq!(tool(&h).loops[0].len(), 10);
+    assert!(tool(&h).loops[0].iter().any(|v| (v[0] + 16.0).abs() < 0.3));
+    // Right-click takes them out again, and so does the Delete key, without touching the area.
+    let a = at(&h, [-16.0, 30.0]);
+    press(&mut h, a, right, none);
+    assert_eq!(tool(&h).loops[0].len(), 9);
+    let a = at(&h, [-10.0, 0.0]);
+    press(&mut h, a, left, none);
+    h.key_press(Key::Delete);
+    settle(&mut h);
+    assert_eq!((tool(&h).loops[0].clone(), h.state().d.areas.len()), (p.to_vec(), 1));
+    // Two points chosen, and everything between them goes: the dent is a straight side.
+    let (a, b) = (at(&h, p[2]), at(&h, p[5]));
+    press(&mut h, a, left, none);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    press(&mut h, b, left, egui::Modifiers::SHIFT);
+    h.event(egui::Event::ModifiersChanged(none));
+    h.run_steps(2);
+    assert_eq!(h.state().editor.as_ref().unwrap().picked.len(), 2);
+    shot(&mut h, "outline-chosen");
+    click(&mut h, Role::Button, "Straighten");
+    let l = tool(&h).loops[0].clone();
+    assert_eq!(l.len(), 6);
+    for q in [p[0], p[1], p[2], p[5], p[6], p[7]] { assert!(l.contains(&q), "{l:?}"); }
+    // A box round one end chooses its two corners.
+    let (a, b) = (at(&h, [-24.0, 66.0]), at(&h, [24.0, 55.0]));
+    pull(&mut h, a, b);
+    assert_eq!(h.state().editor.as_ref().unwrap().picked.len(), 2);
+    // Finger holes: moved by the middle, sized and turned by the end.
+    let (a, b) = (at(&h, [0.0, 40.0]), at(&h, [0.0, 0.0]));
+    pull(&mut h, a, b);
+    let f = tool(&h).fingers[0].clone();
+    assert!(f.at[0].abs() < 0.3 && f.at[1].abs() < 0.3 && f.long == 38.0, "{f:?}");
+    let (a, b) = (at(&h, f.end()), at(&h, [20.0, 20.0]));
+    pull(&mut h, a, b);
+    let f = tool(&h).fingers[0].clone();
+    assert!((f.long - 56.5).abs() < 1.0 && f.turn == 45.0, "{f:?}");
+    let (a, b) = (at(&h, f.side()), at(&h, [-10.0, 10.0]));
+    pull(&mut h, a, b);
+    assert!((tool(&h).fingers[0].wide - 28.0).abs() < 1.0, "{:?}", tool(&h).fingers[0]);
+    click(&mut h, Role::Button, "Add hole");
+    assert_eq!(tool(&h).fingers.len(), 2);
+    shot(&mut h, "outline-holes");
+    click(&mut h, Role::Button, "Done");
+    assert!(h.state().editor.is_none());
+    shot(&mut h, "outline-done");
     no_error(&h);
 }
 
@@ -319,6 +589,7 @@ fn close_ups() {
                 What::Wrenches(w) => { w.flat = side; w.sizes = ["8", "10", "12"].map(String::from).to_vec(); }
                 What::Long(l) => { l.length = 145.0; l.pliers = side; l.count = 4; }
                 What::Bits(b) => { b.kind = if side { 1 } else { 2 }; b.lying = side; b.sizes = ["2", "3", "4", "5"].map(String::from).to_vec(); }
+                What::Traced(_) => {}
             }
             h.state_mut().d = Drawer { areas: vec![Area { cells: cells(5, 4), what }], ..small.clone() };
             settle(&mut h);
@@ -453,4 +724,116 @@ fn magnets() {
         h.run_steps(3);
         shot(&mut h, n);
     }
+}
+
+/// One square grows round a tool; a bigger area is arranged by hand.
+#[test]
+fn arranging_tools() {
+    use drawer_studio::{library::Shape, traced::Traced};
+    let mut h = empty([1440.0, 1300.0]);
+    let bar = |n: &str, w: f64, l: f64| Shape { name: n.into(), loops: vec![vec![[-w / 2.0, -l / 2.0], [w / 2.0, -l / 2.0], [w / 2.0, l / 2.0], [-w / 2.0, l / 2.0]]], thick: 10.0, fingers: vec![] };
+    h.state_mut().library.add(bar("Long", 24.0, 150.0));
+    let t = |h: &H, i: usize| -> Traced { let What::Traced(t) = &h.state().d.areas[i].what else { panic!() }; t.clone() };
+    let e = |h: &H, i: usize| ends(&h.state().d.areas[i].cells);
+    tap(&mut h, (1, 1), egui::PointerButton::Primary);
+    kind(&mut h, "Traced tools");
+    assert!(h.query_by_label_contains("This square will grow").is_some());
+    click(&mut h, Role::Button, "Add");
+    assert_eq!((t(&h, 0).fit, e(&h, 0)), (true, [1, 1, 1, 5]));
+    assert_eq!(h.state().news(0).unwrap().0, None);
+    shot(&mut h, "fit");
+    // Turned by the number box, the area turns with it; one undo brings both back.
+    pause(&mut h);
+    enter(&mut h, "Rotation, degrees", "90");
+    let across = e(&h, 0);
+    assert!(across[2] == 4 && across[3] <= 2, "{across:?}");
+    pause(&mut h);
+    h.state_mut().undo();
+    settle(&mut h);
+    assert_eq!((t(&h, 0).tools[0].turn, e(&h, 0)), (0.0, [1, 1, 1, 5]));
+    // Dragged on the plan it moves, but not out of the drawer.
+    drag(&mut h, (1, 2), (4, 3));
+    assert_eq!(e(&h, 0), [4, 2, 1, 5]);
+    drag(&mut h, (4, 2), (4, 8));
+    assert_eq!(e(&h, 0), [4, h.state().d.rows() - 5, 1, 5]);
+    // Over another area it warns, on both.
+    h.state_mut().sel = None;
+    drag(&mut h, (8, 4), (9, 6));
+    h.state_mut().sel = Some(0);
+    settle(&mut h);
+    drag(&mut h, (4, 6), (8, 6));
+    assert!((0..2).all(|i| h.state().news(i).unwrap().0.as_ref().unwrap().contains("into another area")));
+    shot(&mut h, "fit-clash");
+    drag(&mut h, (8, 7), (0, 7));
+    assert!((0..2).all(|i| h.state().news(i).unwrap().0.is_none()));
+
+    // A bigger area keeps its size, and its tools go where they are dragged.
+    h.state_mut().d.areas.truncate(1);
+    h.state_mut().sel = None;
+    settle(&mut h);
+    drag(&mut h, (4, 0), (10, 6));
+    kind(&mut h, "Traced tools");
+    for _ in 0..2 { click(&mut h, Role::Button, "Add"); }
+    assert_eq!((t(&h, 1).fit, e(&h, 1), t(&h, 1).tools.len()), (false, [4, 0, 7, 7], 2));
+    pause(&mut h);
+    click(&mut h, Role::Button, "Arrange tools");
+    shot(&mut h, "arrange");
+    let pull = |h: &mut H, a: Pos2, b: Pos2| {
+        h.hover_at(a); h.run_steps(1); h.drag_at(a); h.run_steps(2);
+        for k in 1..=4 { h.hover_at(a + (b - a) * k as f32 / 4.0); h.run_steps(1); }
+        h.drop_at(b);
+        settle(h);
+        pause(h);
+    };
+    let v = |h: &H, p: [f64; 2]| h.state().arrange.as_ref().expect("it is open").screen(p);
+    let place = |h: &H, i: usize| h.state().arrange.as_ref().unwrap().tray().puts[i].at;
+    let (was, other) = (place(&h, 0), place(&h, 1));
+    let (a, b) = (v(&h, was), v(&h, [60.0, 180.0]));
+    pull(&mut h, a, b);
+    let p = t(&h, 1).tools[0].at.unwrap();
+    assert!((p[0] - 60.0).abs() < 1.0 && (p[1] - 180.0).abs() < 1.0, "{p:?}");
+    assert_eq!(t(&h, 1).tools[1].at, Some(other), "the other one stays");
+    assert_eq!(h.state().tool, Some(0));
+    // The handle catches at 45, and stops at 60.
+    let turn = |h: &mut H, deg: f64| {
+        let a = h.state().arrange.as_ref().unwrap().handle(0, &t(h, 1));
+        let c = place(h, 0);
+        let r = deg.to_radians();
+        let b = v(h, [c[0] - r.sin() * 90.0, c[1] + r.cos() * 90.0]);
+        pull(h, a, b);
+    };
+    turn(&mut h, 47.0);
+    assert_eq!(t(&h, 1).tools[0].turn, 45.0);
+    turn(&mut h, 60.0);
+    assert_eq!(t(&h, 1).tools[0].turn, 60.0);
+    click(&mut h, Role::Button, "Turn right 45°");
+    pause(&mut h);
+    assert_eq!(t(&h, 1).tools[0].turn, 15.0);
+    assert_eq!(t(&h, 1).tools[1].at, Some(other));
+    // On top of the other it stays there, with a warning.
+    let (a, b) = (v(&h, place(&h, 0)), v(&h, [other[0] + 5.0, other[1]]));
+    pull(&mut h, a, b);
+    assert!(h.state().news(1).unwrap().0.as_ref().unwrap().contains("overlap"));
+    shot(&mut h, "arrange-clash");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+    settle(&mut h);
+    assert_eq!(h.state().news(1).unwrap().0, None);
+    // Arrow keys nudge, Delete takes out the tool and not the area.
+    let was = t(&h, 1).tools[0].at.unwrap();
+    h.key_press(Key::ArrowRight);
+    settle(&mut h);
+    assert_eq!(t(&h, 1).tools[0].at, Some([was[0] + 1.0, was[1]]));
+    shot(&mut h, "arrange-turned");
+    h.key_press(Key::Delete);
+    settle(&mut h);
+    assert_eq!((h.state().d.areas.len(), t(&h, 1).tools.len()), (2, 1));
+    click(&mut h, Role::Button, "Done");
+    assert!(h.state().arrange.is_none());
+    // Growing the area to the left leaves the tool where it is in the drawer.
+    let was = t(&h, 1).tools[0].at.unwrap();
+    drag(&mut h, (4, 0), (2, 6));
+    let now = t(&h, 1).tools[0].at.unwrap();
+    assert!((now[0] - was[0] - 2.0 * h.state().d.cell()[0]).abs() < 1e-6 && now[1] == was[1]);
+    shot(&mut h, "arrange-done");
+    no_error(&h);
 }

@@ -32,7 +32,7 @@ for p in sorted((p for p in meta["packages"] if p["id"] in used and p["source"])
         with open(f, encoding="utf-8", errors="replace") as fh:
             text = "\n".join(l.rstrip() for l in fh.read().replace("\r", "").strip().split("\n"))
         texts.setdefault(text, []).append(label)
-for f, label in [(glob.glob(os.path.join(HERE, "../containers/app/target/release/build/manifold3d-sys/*/out/manifold-src/LICENSE"))[0], "Manifold (geometry engine)"),
+for f, label in [(glob.glob(os.path.join(HERE, "../containers/app/target/release/build/manifold3d-sys/*/out/manifold-src/LICENSE"))[0], "Manifold (geometry engine), U2-Net Portable (tracing model)"),
                  (os.path.join(HERE, "../containers/app/assets/fonts/LICENSE-Liberation.txt"), "Liberation fonts")]:
     with open(f, encoding="utf-8", errors="replace") as fh:
         text = "\n".join(l.rstrip() for l in fh.read().replace("\r", "").strip().split("\n"))
@@ -40,7 +40,7 @@ for f, label in [(glob.glob(os.path.join(HERE, "../containers/app/target/release
 with open(os.path.join(HERE, "LICENSE"), encoding="utf-8") as fh:
     own = fh.read().replace("\r", "").strip()
 out = ["DRAWER STUDIO", "", own, "", "", "BUILT WITH", "", "Manifold (geometry engine)                     Apache-2.0",
-       "Clipper2 (part of Manifold)                    BSL-1.0", "Liberation fonts                               OFL-1.1"] + names
+       "Clipper2 (part of Manifold)                    BSL-1.0", "U2-Net Portable (tracing model)                Apache-2.0", "Liberation fonts                               OFL-1.1"] + names
 for text, who in texts.items():
     out += ["", "", "=" * 78, ", ".join(sorted(set(who))), "=" * 78, "", text]
 with open(os.path.join(HERE, "assets/licences.txt"), "w", encoding="utf-8", newline="\n") as fh:

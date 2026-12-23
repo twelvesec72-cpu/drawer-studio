@@ -1,5 +1,6 @@
 //! Every piece is sound, fits the bed and its neighbours, and every tool fits its holder.
 use case_studio::solid::*;
+use drawer_studio::{library::{self, Finger, Shape}, traced::{self, Placed, Traced}};
 use drawer_studio::{bin::Bin, bits::Bits, drawer::*, long_tools::Long, shape::Prim, sizes, sockets::Sockets, wrenches::Wrenches};
 
 /// Repeatable random numbers (xorshift).
@@ -88,6 +89,25 @@ fn check(tag: &str, d: &Drawer) -> (usize, usize) {
 }
 fn rect(e: [i64; 4]) -> Vec<(i64, i64)> { (0..e[3]).flat_map(|r| (0..e[2]).map(move |c| (e[0] + c, e[1] + r))).collect() }
 
+/// A combination wrench: an open end, a shank and a ring.
+fn wrench(long: f64) -> X {
+    let r = long * 0.09;
+    let shank = square(-r * 0.4, r, r * 0.8, long - 2.0 * r);
+    let open = circle(r * 1.15, 48).translate(0.0, r).difference(&square(-r * 0.5, -r, r, r * 2.0));
+    shank.union(&open).union(&circle(r, 48).translate(0.0, long - r)).difference(&circle(r * 0.6, 24).translate(0.0, long - r))
+}
+/// A lumpy closed line, with or without a hole, turned any way round.
+fn lump(r: &mut Rng) -> Shape {
+    let (long, wide, n) = (25.0 + r.f() * 200.0, 0.1 + r.f() * 0.5, 12 + r.n(60));
+    let p: Vec<V2> = (0..n).map(|i| { let t = 360.0 * i as f64 / n as f64; let k = long / 2.0 * (0.6 + 0.4 * r.f()); [k * cosd(t) * wide, k * sind(t)] }).collect();
+    let mut x = if r.n(3) == 0 { wrench(long) } else { grow(&poly(&p), 1.5, 24) };
+    if r.n(3) == 0 { x = x.difference(&circle(long * wide * 0.15, 32)); }
+    let big = x.decompose().into_iter().max_by(|a, b| a.area().total_cmp(&b.area())).unwrap();
+    let mut s = Shape::new(["", "Pliers", "Long thing with a name"][r.n(3)], &big.rotate(r.f() * 360.0)).unwrap();
+    s.thick = 2.0 + r.f() * 25.0;
+    s.fingers = (0..r.n(4)).map(|_| Finger { kind: r.n(3), at: [(r.f() - 0.5) * 30.0, (r.f() - 0.5) * long], long: 8.0 + r.f() * 40.0, wide: 8.0 + r.f() * 20.0, turn: r.f() * 180.0 - 90.0 }).collect();
+    s
+}
 fn random(seed: u64) -> Drawer {
     let mut r = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15));
     let mut d = Drawer { w: 200.0 + r.f() * 700.0, d: 200.0 + r.f() * 400.0, h: 30.0 + r.f() * 120.0, square: 25.0 + r.f() * 40.0, gap: r.f(), edge: r.f() * 3.0,
@@ -103,9 +123,9 @@ fn random(seed: u64) -> Drawer {
         while !rect([at.0, at.1, nc, 1]).iter().all(|q| free.contains(q)) { nc -= 1; }
         while !rect([at.0, at.1, nc, nr]).iter().all(|q| free.contains(q)) { nr -= 1; }
         let mut cells = rect([at.0, at.1, nc, nr]);
-        let kind = r.n(7);
+        let kind = r.n(8);
         // Some bins lose a corner, and become an L.
-        if kind > 4 && nc > 1 && nr > 1 { cells.retain(|q| !(q.0 == at.0 + nc - 1 && q.1 == at.1 + nr - 1)); }
+        if (kind == 0 || kind == 5 || kind == 6) && nc > 1 && nr > 1 { cells.retain(|q| !(q.0 == at.0 + nc - 1 && q.1 == at.1 + nr - 1)); }
         free.retain(|q| !cells.contains(q));
         let (inch, side) = (r.n(2) == 1, r.n(2) == 1);
         let some = |all: Vec<String>, r: &mut Rng| all.into_iter().filter(|_| r.n(3) > 0).collect::<Vec<_>>();
@@ -114,6 +134,7 @@ fn random(seed: u64) -> Drawer {
             2 => What::Wrenches(Wrenches { inch, flat: side, sizes: some(drawer_studio::rack::names(sizes::wrenches(inch)), &mut r) }),
             3 => What::Long(Long { count: 1 + r.n(9), flat: side, length: 90.0 + r.f() * 260.0, width: 12.0 + r.f() * 40.0, thick: 5.0 + r.f() * 12.0, pliers: r.n(2) == 1 }),
             4 => { let k = r.n(3); What::Bits(Bits { kind: k, inch, lying: side, count: 1 + r.n(80), sizes: some(Bits::all(k, inch), &mut r) }) }
+            7 => What::Traced(Traced { tools: (0..1 + r.n(5)).map(|_| { let mut p = Placed::from(lump(&mut r)); if side { p.face(r.f() * 360.0); } p }).collect(), deep: 0.2 + r.f() * 0.8, posts: side, fit: false }),
             _ => What::Bin(Bin { across: 1 + r.n(4) as i64, deep: 1 + r.n(3) as i64, scoop: side, label: ["", "Screws", "M3, M4, M5", "Bolts & nuts, Washers"][r.n(4)].into() }),
         };
         d.areas.push(Area { cells, what });
@@ -136,14 +157,14 @@ fn filled(tag: &str, d: &Drawer) {
 }
 fn seeds(from: u64) {
     let (mut p, mut t) = (0, 0);
-    for s in (from..240).step_by(6) {
+    for s in (from..240).step_by(10) {
         let d = random(s + 1);
         let (a, b) = check(&format!("drawer {s}"), &d);
         filled(&format!("drawer {s}"), &d);
         p += a; t += b;
     }
     println!("{p} pieces, {t} tools");
-    assert!(p > 100 && t > 100);
+    assert!(p > 60 && t > 60);
 }
 #[test] fn random_drawers_a() { seeds(0) }
 #[test] fn random_drawers_b() { seeds(1) }
@@ -151,7 +172,102 @@ fn seeds(from: u64) {
 #[test] fn random_drawers_d() { seeds(3) }
 #[test] fn random_drawers_e() { seeds(4) }
 #[test] fn random_drawers_f() { seeds(5) }
+#[test] fn random_drawers_g() { seeds(6) }
+#[test] fn random_drawers_h() { seeds(7) }
+#[test] fn random_drawers_i() { seeds(8) }
+#[test] fn random_drawers_j() { seeds(9) }
 
+/// A pocket is the tool and its looseness, its depth is right, and rings are filled unless asked.
+#[test]
+fn pockets_match_their_tools() {
+    let s = Shape { fingers: vec![], thick: 8.0, ..Shape::new("12 mm", &wrench(170.0).rotate(33.0)).unwrap() };
+    assert!((s.size()[1] - 170.0).abs() < 2.0 && s.size()[0] < 36.0, "not turned upright: {:?}", s.size());
+    let at = |x: &X, p: V2| x.intersection(&circle(0.05, 8).translate(p[0], p[1])).area() > 0.0;
+    let ring = s.loops.iter().find(|l| library::area(l) < 0.0).map(|l| [0, 1].map(|k| l.iter().map(|p| p[k]).sum::<f64>() / l.len() as f64)).unwrap();
+    assert!(at(&traced::pocket(&s, false, 0.3), ring) && !at(&traced::pocket(&s, true, 0.3), ring));
+    // As wide as the tool and 0.3 mm more on each side.
+    let (a, b) = (s.filled().bounds(), traced::pocket(&s, false, 0.3).bounds());
+    for k in 0..2 { assert!((a.min()[k] - b.min()[k] - 0.3).abs() < 0.01 && (b.max()[k] - a.max()[k] - 0.3).abs() < 0.01); }
+    // Loose enough to turn a little, and no looser.
+    let n = Shape { fingers: vec![s.finger()], ..s.clone() };
+    assert!(traced::pocket(&n, false, 0.3).bounds().max()[0] > 0.0 && traced::pocket(&n, false, 0.3).area() > traced::pocket(&s, false, 0.3).area() + 200.0);
+    for (magnets, bed) in [(false, 256.0), (true, 256.0), (true, 140.0)] {
+        let t = Traced { tools: vec![s.clone().into(), n.clone().into()], ..Default::default() };
+        let d = Drawer { magnets, bed: [bed, bed], areas: vec![Area { cells: rect([0, 0, 4, 6]), what: What::Traced(t) }], ..Default::default() };
+        let m = d.make(&d.areas[0]);
+        assert_eq!(m.warn, None);
+        assert_eq!(m.pieces.len(), if bed > 200.0 { 1 } else { 4 }, "a long tool lies across a joint");
+        check("pockets", &d);
+        if bed > 200.0 {
+            let Make::Block(b) = &m.pieces[0].make else { panic!() };
+            // Half of 8 mm deep, on 2 mm, or on whatever hides a magnet.
+            let floor = if magnets { d.magnet().unwrap().need() } else { 2.0 };
+            assert!((b.h - 4.0 - floor).abs() < 1e-6 && (b.tools[0].bottom() - floor).abs() < 1e-6, "{} {}", b.h, floor);
+            // Moved half a millimetre, the tool touches: the pocket holds it.
+            let own = m.pieces[0].make.solid();
+            let tool = b.tools[0].solid();
+            assert!(volume(&tool.intersection(&own)) < 0.01);
+            for v in [[0.5, 0.0], [-0.5, 0.0], [0.0, 0.5], [0.0, -0.5]] { assert!(volume(&tool.translate(v[0], v[1], 0.0).intersection(&own)) > 0.5, "slides {v:?}"); }
+        }
+    }
+    // The thin test frame: the tool drops through, in one piece.
+    let f = traced::frame(&s, 0.3).solid();
+    assert_eq!(f.decompose().len(), 1);
+    let through = extrude(&s.plan(), 10.0).translate(f.bounding_box().unwrap().max()[0] / 2.0, f.bounding_box().unwrap().max()[1] / 2.0, -2.0);
+    assert!(volume(&through.intersection(&f)) < 0.01);
+}
+/// Outlines come in at their real size, the right way round, with white holes cut out.
+#[test]
+fn outlines_from_svg() {
+    // As Tracefinity writes them.
+    let one = br##"<svg xmlns="http://www.w3.org/2000/svg" width="42.0mm" height="122.0mm" viewBox="-21 -61 42 122">
+<polygon points="-20,-60 20,-60 20,40 0,60 -20,60" fill="black" stroke="none"/><polygon points="-5,-5 5,-5 5,5 -5,5" fill="white" stroke="none"/></svg>"##;
+    let s = library::from_svg(one, "Square").unwrap();
+    assert_eq!((s.len(), s[0].name.as_str()), (1, "Square"));
+    assert!((s[0].size()[0] - 40.0).abs() < 0.01 && (s[0].size()[1] - 120.0).abs() < 0.01, "{:?}", s[0].size());
+    assert!(s[0].holes() && (s[0].plan().area() - (40.0 * 120.0 - 200.0 - 100.0)).abs() < 0.5);
+    // The cut corner is at the bottom right of the picture.
+    let corner = |x: f64, y: f64| !s[0].plan().intersection(&circle(1.0, 8).translate(x, y)).is_empty();
+    assert!(!corner(18.0, -58.0) && corner(-18.0, -58.0) && corner(18.0, 58.0), "mirrored");
+    // Two in one drawing, in inches, one of them only a line.
+    let two = br##"<svg xmlns="http://www.w3.org/2000/svg" width="4in" height="4in" viewBox="0 0 4 4"><rect x="0" y="0" width="1" height="3"/><circle cx="3" cy="3" r=".5" fill="none" stroke="red" stroke-width=".01"/></svg>"##;
+    let s = library::from_svg(two, "Set").unwrap();
+    assert_eq!(s.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Set 1", "Set 2"]);
+    assert!((s[0].size()[1] - 76.2).abs() < 0.01 && (s[1].size()[0] - 25.4).abs() < 0.1, "{:?} {:?}", s[0].size(), s[1].size());
+    for bad in [&b"not a drawing"[..], br##"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm"/>"##, br##"<svg xmlns="http://www.w3.org/2000/svg" width="5000mm" height="10mm" viewBox="0 0 5000 10"><rect width="5000" height="10"/></svg>"##] { assert!(library::from_svg(bad, "x").is_err()); }
+}
+/// Damaged tools in a file are put right or dropped, and good ones are left alone.
+#[test]
+fn tools_are_tidied() {
+    let good = Shape::new("ok", &wrench(150.0)).unwrap();
+    let mut d = Drawer { areas: vec![Area { cells: rect([0, 0, 3, 5]), what: What::Traced(Traced { deep: 9.0, tools: [good.clone(), Shape::default(), Shape { loops: vec![vec![[f64::NAN, 0.0], [1.0, 1.0], [0.0, 1.0]]], ..good.clone() }, Shape { thick: -4.0, fingers: vec![Finger { kind: 9, long: f64::NAN, turn: 270.0, ..Default::default() }], ..good.clone() }].map(Into::into).to_vec(), posts: false, fit: false }) }], ..Default::default() };
+    d.tidy();
+    let What::Traced(t) = &d.areas[0].what else { panic!() };
+    assert_eq!((t.tools.len(), &t.tools[0].shape, t.deep), (2, &good, 1.0));
+    let f = &t.tools[1].fingers[0];
+    assert_eq!((t.tools[1].thick, f.kind, f.long, f.turn), (1.0, 2, 20.0, 90.0));
+}
+/// Round, oval and pill holes are the size and way round they say, and go as deep as the pocket.
+#[test]
+fn finger_holes() {
+    for (kind, want) in [(0, 400.0 * std::f64::consts::PI), (1, 200.0 * std::f64::consts::PI), (2, 100.0 * std::f64::consts::PI + 400.0)] {
+        let f = Finger { kind, at: [50.0, 0.0], long: 40.0, wide: 20.0, turn: 90.0 };
+        let b = f.plan().bounds();
+        let size = [0, 1].map(|k| b.max()[k] - b.min()[k]);
+        assert!((size[1] - 40.0).abs() < 0.1 && (size[0] - if kind == 0 { 40.0 } else { 20.0 }).abs() < 0.1, "{kind}: {size:?}");
+        assert!((f.plan().area() / want - 1.0).abs() < 0.01, "{kind}: {}", f.plan().area());
+        assert!(f.holds([50.0, 15.0]) && !f.holds([50.0, 21.0]) && f.holds([65.0, 0.0]) == (kind == 0));
+        // One away from the tool is a hole of its own.
+        let mut s = Shape::new("", &wrench(120.0)).unwrap();
+        (s.fingers, s.thick) = (vec![f], 10.0);
+        let d = Drawer { areas: vec![Area { cells: rect([0, 0, 4, 5]), what: What::Traced(Traced { tools: vec![s.into()], ..Default::default() }) }], ..Default::default() };
+        check("finger", &d);
+        let m = d.make(&d.areas[0]).pieces[0].make.solid();
+        assert!((m.bounding_box().unwrap().max()[2] - 7.0).abs() < 1e-6);
+        let open = |z: f64| m.slice_at_z(z);
+        assert!(open(2.1).len() > open(1.9).len(), "{kind}: not as deep as the pocket");
+    }
+}
 /// Every listed tool, each way it can be kept, with nothing left out.
 #[test]
 fn every_tool_fits() {
@@ -278,4 +394,91 @@ fn bin_floors() {
         assert!((volume(&wall.intersection(&m)) - volume(&wall)).abs() < 1e-6);
         assert!(volume(&M::cube(1.0, 1.0, 10.0, false).translate(d.wall + 0.01, 20.0, 20.0).intersection(&m)) < 1e-6);
     }
+}
+
+fn bar(name: &str, w: f64, l: f64) -> Shape { Shape { fingers: vec![], ..Shape::new(name, &square(0.0, 0.0, w, l)).unwrap() } }
+fn put(s: &Shape, at: V2, turn: f64) -> Placed { Placed { shape: s.clone(), at: Some(at), turn } }
+/// Tools placed by hand go exactly there, at any angle, however the area is cut up for the bed.
+#[test]
+fn placed_by_hand() {
+    let (a, b) = (bar("One", 20.0, 150.0), bar("Two", 14.0, 100.0));
+    let t = Traced { tools: vec![put(&a, [100.0, 150.0], 90.0), put(&b, [60.0, 60.0], 37.0), put(&b, [170.0, 65.0], -45.0)], ..Default::default() };
+    for (bed, magnets) in [([400.0, 400.0], false), ([400.0, 400.0], true), ([150.0, 150.0], true), ([250.0, 120.0], false), ([120.0, 250.0], true)] {
+        let d = Drawer { bed, magnets, areas: vec![Area { cells: rect([2, 1, 6, 5]), what: What::Traced(t.clone()) }], ..Default::default() };
+        let m = d.make(&d.areas[0]);
+        assert_eq!(m.warn, None);
+        assert!((m.pieces.len() == 1) == (bed == [400.0, 400.0]));
+        let (_, n) = check(&format!("by hand {bed:?}"), &d);
+        assert_eq!(n, 3, "each tool is shown once");
+        let o = d.room(ends(&d.areas[0].cells)).at;
+        let all = union(&m.pieces.iter().map(|p| p.place(&p.make.solid())).collect::<Vec<_>>());
+        let top = all.bounding_box().unwrap().max()[2];
+        for p in &t.tools {
+            let at = p.at.unwrap();
+            let own = extrude(&p.plan().rotate(p.turn), 1.0).translate(o[0] + at[0], o[1] + at[1], top - 2.0);
+            assert!(volume(&own.intersection(&all)) < 0.01, "{bed:?}: no pocket at {at:?}");
+            assert!(volume(&own.translate(1.0, 0.0, 0.0).intersection(&all)) > 1.0);
+        }
+        let labels: usize = m.pieces.iter().map(|p| if let Make::Block(b) = &p.make { b.labels.len() } else { 0 }).sum();
+        assert!(labels >= 3, "{labels} labels");
+    }
+}
+/// Overlaps and edges are pointed out, but never moved; finger holes may overlap.
+#[test]
+fn clashes_are_named() {
+    let mut a = bar("Left", 20.0, 100.0);
+    let b = bar("", 20.0, 100.0);
+    let warn = |tools: Vec<Placed>| { let d = Drawer { areas: vec![Area { cells: rect([0, 0, 4, 4]), what: What::Traced(Traced { tools, ..Default::default() }) }], ..Default::default() }; let m = d.make(&d.areas[0]); assert!(m.pieces.iter().all(|p| p.make.solid().volume() > 1.0)); m.warn };
+    assert_eq!(warn(vec![put(&a, [40.0, 80.0], 0.0), put(&b, [80.0, 80.0], 0.0)]), None);
+    assert_eq!(warn(vec![put(&a, [40.0, 80.0], 0.0), put(&b, [55.0, 80.0], 0.0)]).unwrap(), "“Left” and Tool 2 overlap.");
+    assert_eq!(warn(vec![put(&a, [5.0, 80.0], 0.0), put(&b, [80.0, 80.0], 0.0)]).unwrap(), "“Left” runs into the area's edge.");
+    a.fingers = vec![Finger { kind: 2, at: [0.0; 2], long: 70.0, wide: 20.0, turn: 0.0 }];
+    assert_eq!(warn(vec![put(&a, [40.0, 80.0], 0.0), put(&b, [80.0, 80.0], 0.0)]), None, "a finger hole may run into another pocket");
+    // Fixing them in place changes nothing, and a new one goes in a gap.
+    let mut t = Traced { tools: vec![a.into(), b.clone().into()], ..Default::default() };
+    let (d, e) = (Drawer::default(), [0, 0, 5, 4]);
+    let was: Vec<V2> = traced::arrange(&d, e, &t).puts.iter().map(|p| p.at).collect();
+    t.freeze(&d, e);
+    assert_eq!(t.tools.iter().map(|p| p.at.unwrap()).collect::<Vec<_>>(), was);
+    t.tools.push(bar("New", 10.0, 80.0).into());
+    let tray = traced::arrange(&d, e, &t);
+    assert!(!tray.puts[2].left && tray.clash.is_empty() && tray.out.is_empty());
+    t.tools.push(bar("Huge", 90.0, 150.0).into());
+    assert!(traced::arrange(&d, e, &t).wrong(&t)[0].starts_with("No room for “Huge”"));
+}
+/// An area that fits its tools takes just the squares it needs, and says when it is in the way.
+#[test]
+fn areas_that_fit() {
+    let area = |at: (i64, i64), tools: Vec<Placed>| Area { cells: vec![at], what: What::Traced(Traced { tools, fit: true, ..Default::default() }) };
+    let size = |d: &Drawer, i: usize| { let e = ends(&d.areas[i].cells); assert!(is_rect(&d.areas[i].cells)); [e[2], e[3]] };
+    let long = bar("", 30.0, 150.0);
+    for (turn, want) in [(0.0, [1, 4]), (90.0, [4, 1]), (45.0, [4, 4]), (180.0, [1, 4])] {
+        let mut d = Drawer { areas: vec![area((2, 1), vec![Placed { turn, ..long.clone().into() }])], ..Default::default() };
+        d.refit();
+        assert_eq!((size(&d, 0), d.areas[0].cells[0], d.make(&d.areas[0]).warn.as_deref()), (want, (2, 1), None), "{turn}");
+        let was = d.clone();
+        d.refit();
+        assert_eq!(d, was, "it settles");
+        check("fits", &d);
+        // One square less each way would be too small.
+        if turn == 0.0 { let r = d.room([0, 0, 1, 3]); assert!(r.d < 150.0); }
+        assert_eq!(serde_json::from_str::<Drawer>(&serde_json::to_string(&d).unwrap()).unwrap(), was);
+    }
+    // Two side by side.
+    let mut d = Drawer { areas: vec![area((0, 0), vec![long.clone().into(), long.clone().into()])], ..Default::default() };
+    d.refit();
+    assert_eq!((size(&d, 0), d.make(&d.areas[0]).warn), ([2, 4], None));
+    // Past the edge, and into something else: whole, with a word about it.
+    let mut d = Drawer { areas: vec![area((0, 7), vec![long.clone().into()]), Area { cells: rect([5, 2, 2, 2]), what: What::new(0) }, area((5, 0), vec![long.into()])], ..Default::default() };
+    d.refit();
+    let warn = |i: usize| d.make(&d.areas[i]).warn.unwrap();
+    assert!(warn(0).contains("past the drawer's edge") && warn(1).contains("into another area") && warn(2).contains("into another area"), "{} {} {}", warn(0), warn(1), warn(2));
+    assert_eq!(size(&d, 0), [1, 4]);
+    let was = d.clone();
+    d.tidy();
+    assert_eq!(d, was, "opening it again leaves it alone");
+    // Layouts from before tools could be placed still open.
+    let old = r#"{"tools":[{"name":"A","loops":[[[0,0],[9,0],[9,50],[0,50]]],"thick":8,"fingers":[]}],"deep":0.5,"posts":false}"#;
+    let t: Traced = serde_json::from_str(old).unwrap();
+    assert_eq!((t.fit, t.tools[0].at, t.tools[0].turn, t.tools[0].name.as_str()), (false, None, 0.0, "A"));
 }

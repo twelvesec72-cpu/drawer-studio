@@ -1,8 +1,12 @@
 //! The window: the drawer's plan and its options on the left, the drawer on the right.
 use crate::bits::Bits;
-use crate::drawer::{connected, ends, is_rect, short, typed, Area, Drawer, What, INCH};
+use crate::drawer::{block, connected, ends, is_rect, short, typed, Area, Drawer, What, INCH};
 use crate::long_tools::Long;
 use crate::worker::{Done, Preview, Which, Worker};
+use crate::library::{Finger, Library, Shape, LONGEST};
+use crate::outline_view::{Editor, Press};
+use crate::{arrange_view::Arrange, traced::{Placed, Traced}};
+use crate::photo_view::{Out, PhotoView, Sharper};
 use crate::{rack::names, settings, sizes};
 use case_studio::{grid::Board, look::{self, *}, tray::{touching, Square}, viewer::{Shown, Viewer}};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, Layout as Flow, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo};
@@ -10,10 +14,11 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const LICENCES: &str = include_str!("../assets/licences.txt");
-/// Bin, sockets, wrenches, long tools, bits: on the plan and in 3D.
-const KINDS: [(u8, u8, u8); 5] = [(0x5d, 0x83, 0x8f), (0xc4, 0x84, 0x3c), (0x6b, 0x8f, 0x5e), (0xb0, 0x5f, 0x4a), (0x86, 0x74, 0xa3)];
+/// Bin, sockets, wrenches, long tools, bits, traced: on the plan and in 3D.
+const KINDS: [(u8, u8, u8); 6] = [(0x5d, 0x83, 0x8f), (0xc4, 0x84, 0x3c), (0x6b, 0x8f, 0x5e), (0xb0, 0x5f, 0x4a), (0x86, 0x74, 0xa3), (0x3f, 0x8a, 0x80)];
 fn paint(k: usize) -> Color32 { let c = KINDS[k]; Color32::from_rgb(c.0, c.1, c.2) }
 fn shade(k: usize, by: f32) -> [f32; 3] { let c = KINDS[k]; [c.0, c.1, c.2].map(|x| (x as f32 / 255.0 * by).min(1.0)) }
+const PHOTOS: [&str; 8] = ["jpg", "jpeg", "png", "webp", "bmp", "heic", "heif", "jfif"];
 const EMPTY: Color32 = Color32::from_rgb(0xf3, 0xf1, 0xec);
 const HOT: Color32 = Color32::from_rgb(0xdf, 0xe9, 0xe1);
 const BOARD: Color32 = Color32::from_rgb(0xcf, 0xca, 0xc0);
@@ -21,6 +26,20 @@ const BOARD: Color32 = Color32::from_rgb(0xcf, 0xca, 0xc0);
 pub struct App {
     pub d: Drawer,
     pub viewer: Viewer,
+    pub library: Library,
+    /// The traced tool whose details are open, and the one in the library about to be deleted.
+    pub tool: Option<usize>,
+    /// The finger hole being changed, and the outline on the stage.
+    pub hole: Option<usize>,
+    pub editor: Option<Editor>,
+    /// The area whose tools are being moved about.
+    pub arrange: Option<Arrange>,
+    doomed: Option<usize>,
+    /// The photo being traced, the paper it was last on, and the bigger network.
+    pub photo: Option<PhotoView>,
+    sheet: usize,
+    reading: bool,
+    pub sharper: Sharper,
     worker: Worker,
     folder: Option<PathBuf>,
     /// Tests: save here without asking.
@@ -48,13 +67,13 @@ pub struct App {
     licences: bool,
 }
 
-fn head(ui: &mut Ui, text: &str) -> egui::Response { ui.label(RichText::new(text).font(bold(13.5))) }
+pub(crate) fn head(ui: &mut Ui, text: &str) -> egui::Response { ui.label(RichText::new(text).font(bold(13.5))) }
 /// What a number counts: things, or a length kept in mm and shown in mm or inches.
 #[derive(Clone, Copy)]
-enum Unit { Count, Length { inches: bool } }
+pub(crate) enum Unit { Count, Length { inches: bool } }
 /// A labelled number, with a slider. It is only written to when it is changed by hand,
 /// so showing it in other units never moves it.
-fn number(ui: &mut Ui, text: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, step: f64, unit: Unit) {
+pub(crate) fn number(ui: &mut Ui, text: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, step: f64, unit: Unit) {
     ui.add_space(5.0);
     let l = head(ui, text);
     let (per, inches, suffix) = match unit { Unit::Count => (1.0, false, ""), Unit::Length { inches: true } => (INCH, true, " in"), Unit::Length { inches: false } => (1.0, false, " mm") };
@@ -127,7 +146,96 @@ fn pick(ui: &mut Ui, all: &[String], picked: &mut Vec<String>) {
     });
     picked.sort_by_key(|n| all.iter().position(|x| x == n));
 }
-fn block(e: [i64; 4]) -> impl Iterator<Item = Square> { (e[1]..e[1] + e[3]).flat_map(move |r| (e[0]..e[0] + e[2]).map(move |c| (c, r))) }
+/// A small picture of a tool, lying down.
+fn thumb(ui: &mut Ui, s: &Shape, colour: Color32) {
+    let (r, _) = ui.allocate_exact_size(vec2(56.0, 26.0), Sense::hover());
+    let ([w, l], (a, b)) = (s.size(), s.ends());
+    let mid = vec2((a[1] + b[1]) as f32, (a[0] + b[0]) as f32) / 2.0;
+    let k = (r.width() as f64 / l.max(1.0)).min(r.height() as f64 / w.max(1.0)) as f32;
+    for p in &s.loops {
+        let pts: Vec<egui::Pos2> = p.iter().map(|p| r.center() + (vec2(p[1] as f32, p[0] as f32) - mid) * k).collect();
+        ui.painter().add(egui::Shape::closed_line(pts, Stroke::new(1.3, colour)));
+    }
+}
+fn named(ui: &mut Ui, s: &Shape, len: Unit) {
+    let inches = matches!(len, Unit::Length { inches: true });
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.set_width((ui.available_width() - 110.0).max(60.0));
+        ui.add(egui::Label::new(RichText::new(if s.name.trim().is_empty() { "No name" } else { s.name.trim() }).size(13.0)).truncate());
+        let long = s.size()[1];
+        ui.label(RichText::new(if inches { format!("{} in long", short(long / INCH, 2)) } else { format!("{} mm long", short(long, 0)) }).size(11.5).color(MUTED));
+    });
+}
+/// What was clicked in a tool's row.
+#[derive(PartialEq)]
+enum Row { Nothing, Gone, Open, Outline }
+/// One tool of an area, its details open or not.
+fn tool_row(ui: &mut Ui, s: &mut Shape, turn: &mut f64, open: bool, editing: bool, len: Unit, hole: &mut Option<usize>) -> Row {
+    let mut out = Row::Nothing;
+    ui.add_space(4.0);
+    egui::Frame::new().stroke(Stroke::new(1.0, if open { ACCENT } else { LINE })).corner_radius(8).inner_margin(egui::Margin::symmetric(9, 6)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            thumb(ui, s, INK);
+            named(ui, s, len);
+            ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
+                if ui.add(quiet("Remove")).on_hover_text("Out of this area. It stays in your tools.").clicked() { out = Row::Gone; }
+                if ui.add(quiet(if open { "Close" } else { "Edit" })).clicked() { out = Row::Open; }
+            });
+        });
+        if !open { return; }
+        ui.add_space(4.0);
+        let l = head(ui, "Label");
+        ui.add(egui::TextEdit::singleline(&mut s.name).hint_text("No label").char_limit(60).margin(vec2(10.0, 6.0)).desired_width(f32::INFINITY)).labelled_by(l.id);
+        number(ui, "Thickness", &mut s.thick, 1.0..=80.0, 0.5, len);
+        note(ui, "Measure it lying flat, at its thickest.", MUTED);
+        let long = s.size()[1];
+        let mut new = long;
+        number(ui, "Length", &mut new, 5.0..=LONGEST, 0.5, len);
+        if (new - long).abs() > 0.001 { s.stretch(new); }
+        note(ui, "Type what you measure, and the whole outline is scaled to match.", MUTED);
+        // The slider goes by the straight and diagonal ones; any angle can be typed.
+        number(ui, "Rotation, degrees", turn, -180.0..=180.0, 45.0, Unit::Count);
+        ui.add_space(6.0);
+        if ui.add_enabled(!editing, egui::Button::new(if editing { "Editing the outline" } else { "Edit outline and holes" })).on_hover_text("Move, add and remove its points, and drag finger holes into place").clicked() { out = Row::Outline; }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            head(ui, "Finger holes");
+            ui.with_layout(Flow::right_to_left(Align::Center), |ui| if ui.add_enabled(s.fingers.len() < 20, quiet("Add hole")).clicked() {
+                s.fingers.push(s.finger());
+                *hole = Some(s.fingers.len() - 1);
+                out = Row::Outline;
+            });
+        });
+        let mut drop = None;
+        for (n, f) in s.fingers.iter_mut().enumerate() {
+            ui.push_id(("hole", n), |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    note(ui, format!("{}", n + 1), MUTED);
+                    for (k, name) in ["Round", "Oval", "Pill"].iter().enumerate() {
+                        if chip_button(ui, name, f.kind == k, 46.0) { f.kind = k; if k == 0 { f.long = f.wide; } *hole = Some(n); }
+                    }
+                    ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
+                        if ui.add(quiet("Remove hole")).clicked() { drop = Some(n); }
+                        if ui.add(quiet(if *hole == Some(n) { "Hide" } else { "Size" })).clicked() { *hole = if *hole == Some(n) { None } else { Some(n) }; }
+                    });
+                });
+                if *hole != Some(n) { return; }
+                if f.kind == 0 { number(ui, "Hole diameter", &mut f.long, Finger::LEAST..=Finger::WIDE, 1.0, len); }
+                else {
+                    number(ui, "Hole length", &mut f.long, Finger::LEAST..=Finger::LONG, 1.0, len);
+                    number(ui, "Hole width", &mut f.wide, Finger::LEAST..=Finger::WIDE, 1.0, len);
+                    number(ui, "Turned, degrees", &mut f.turn, -90.0..=90.0, 5.0, Unit::Count);
+                }
+            });
+        }
+        if let Some(n) = drop { s.fingers.remove(n); *hole = None; }
+        if s.fingers.is_empty() { note(ui, "None. The tool may be hard to get out.", MUTED); }
+    });
+    out
+}
 fn span(a: Square, b: Square) -> [i64; 4] { ends(&[a, b]) }
 
 impl App {
@@ -138,10 +246,11 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let mut viewer = Viewer::new(cc.wgpu_render_state.clone());
         (viewer.theta, viewer.phi) = (252f32.to_radians(), 42f32.to_radians());
-        App { viewer, worker: Worker::new(move || ctx.request_repaint()), folder, save_to: None, open: [false; 3], sel: None, from: None, undo: vec![], before: d.clone(), changed: None,
+        let have = folder.as_deref().is_some_and(crate::sharper::have);
+        App { photo: None, sheet: 0, reading: false, sharper: Sharper { folder: folder.clone(), have, on: have, ..Default::default() }, library: Library::open(folder.as_deref()), tool: None, hole: None, editor: None, arrange: None, doomed: None, viewer, worker: Worker::new(move || ctx.request_repaint()), folder, save_to: None, open: [false; 3], sel: None, from: None, undo: vec![], before: d.clone(), changed: None,
             sent: None, sent_at: Instant::now(), busy: 0, shown: None, tools: true, dirty: false, status: String::new(), error: None, saving: false, kept: d.clone(), kept_at: Instant::now(), licences: false, d }
     }
-    fn hear(&mut self) {
+    fn hear(&mut self, ctx: &egui::Context) {
         while let Ok(x) = self.worker.done.try_recv() {
             match x {
                 Done::Preview(n, r) => {
@@ -169,12 +278,52 @@ impl App {
                     Ok(None) => {}
                     Err(e) => self.error = Some(e),
                 },
+                Done::Photo(r) => {
+                    self.reading = false;
+                    match r {
+                        Ok(Some(p)) => { self.editor = None; self.error = None; self.photo = Some(PhotoView::new(p, self.sheet)); }
+                        Ok(None) => {}
+                        Err(e) => if let Some(p) = &mut self.photo { p.wrong = Some(e); } else { self.error = Some(e); },
+                    }
+                }
+                Done::Outlines(id, r) => if let Some(p) = &mut self.photo { p.take(ctx, id, r); },
+                Done::Sharper(r) => {
+                    self.sharper.fetch = None;
+                    match r { Ok(got) => { (self.sharper.have, self.sharper.on) = (got, got); } Err(e) => self.sharper.wrong = Some(e) }
+                }
+                Done::Tools(r) => match r {
+                    Ok(l) => { if !l.is_empty() { self.error = None; } self.take(l); }
+                    Err(e) => self.error = Some(e),
+                },
             }
+        }
+    }
+    /// New tools go in the library, and in the area on screen if it is for them.
+    pub fn take(&mut self, new: Vec<Shape>) {
+        for s in &new { self.library.add(s.clone()); }
+        if let Some(i) = self.sel { self.put(i, new); }
+    }
+    /// Puts tools in an area. One square grows to fit them; a bigger area keeps its size.
+    fn put(&mut self, i: usize, new: Vec<Shape>) {
+        let (Some(a), false) = (self.d.areas.get(i), new.is_empty()) else { return };
+        let one = a.cells.len() == 1;
+        let room = self.d.room(ends(&self.d.live(a)));
+        let Some(What::Traced(t)) = self.d.areas.get_mut(i).map(|a| &mut a.what) else { return };
+        if one && t.tools.is_empty() { t.fit = true; }
+        self.tool = Some(t.tools.len());
+        self.hole = None;
+        for s in new {
+            let mut s = Placed::from(s);
+            // One that only fits lying across starts that way.
+            let [w, l] = s.size();
+            if !t.fit && l + 8.0 > room.d && l + 8.0 <= room.w && w + 8.0 <= room.d { s.face(90.0); }
+            t.tools.push(s);
         }
     }
     /// Renders, remembers and saves what has changed.
     fn keep_up(&mut self, ctx: &egui::Context) {
         if self.sent.as_ref() != Some(&self.d) {
+            self.d.refit();
             self.worker.render(self.d.clone());
             self.sent = Some(self.d.clone());
             self.busy += 1;
@@ -185,7 +334,7 @@ impl App {
         if let Some(t) = self.changed {
             if t.elapsed() > Duration::from_millis(350) && !ctx.input(|i| i.pointer.any_down()) { self.settle(); } else { ctx.request_repaint_after(Duration::from_millis(370)); }
         }
-        if self.kept != self.d {
+        if self.kept != self.d || self.library.unsaved() {
             if self.kept_at.elapsed() > Duration::from_millis(400) { self.keep(); } else { ctx.request_repaint_after(Duration::from_millis(420)); }
         }
     }
@@ -204,6 +353,12 @@ impl App {
     pub fn undo(&mut self) {
         self.settle();
         if let Some(d) = self.undo.pop() {
+            // The library goes back with the tools it lent.
+            for (now, was) in self.d.areas.iter().zip(&d.areas) {
+                if let (What::Traced(a), What::Traced(b)) = (&now.what, &was.what) {
+                    if a.tools.len() == b.tools.len() { for (x, y) in a.tools.iter().zip(&b.tools) { if x.shape != y.shape { self.library.follow(x, y); } } }
+                }
+            }
             self.swap(d);
             self.before = self.d.clone();
             self.sel = self.sel.filter(|i| *i < self.d.areas.len());
@@ -214,6 +369,7 @@ impl App {
             // Not being able to save the layout is no reason to stop.
             if let Err(e) = settings::save(f, &self.d) { eprintln!("layout not saved: {e}"); }
         }
+        if let Err(e) = self.library.save() { eprintln!("tools not saved: {e}"); }
         self.kept = self.d.clone();
         self.kept_at = Instant::now();
     }
@@ -260,7 +416,7 @@ impl App {
                         number(ui, "Printer bed depth", &mut me.d.bed[1], 120.0..=1000.0, 1.0, len);
                     });
                     self.boxed(ui, |me, ui| me.plan(ui));
-                    if self.sel.is_some() { self.boxed(ui, |me, ui| me.contents(ui)); }
+                    if self.sel.is_some() { self.boxed(ui, |me, ui| me.contents(ui, frame)); }
                     let sum = if self.d.magnets { format!("{} × {}", self.d.fine(self.d.mag_w).trim_end_matches([' ', 'm', 'i', 'n']), self.d.fine(self.d.mag_t)) } else { "Off".into() };
                     self.fold(ui, 2, "Magnets", &sum, |me, ui| {
                         toggle(ui, "Magnets in the bases", "Sealed pockets in the bottom of every piece, to hold it still in a steel drawer", &mut me.d.magnets);
@@ -323,8 +479,24 @@ impl App {
         self.settle();
         let mut c = self.d.areas[i].cells.clone();
         c.extend(block(e).filter(|q| self.d.owner(*q).is_none()));
-        self.d.areas[i].cells = connected(&c);
+        self.reshape(i, connected(&c));
     }
+    /// Changes an area's squares, leaving tools placed by hand where they are in the drawer.
+    fn reshape(&mut self, i: usize, cells: Vec<Square>) {
+        let (was, now, s) = (ends(&self.d.areas[i].cells), ends(&cells), self.d.cell());
+        self.d.areas[i].cells = cells;
+        if let What::Traced(t) = &mut self.d.areas[i].what {
+            for p in t.tools.iter_mut().filter_map(|s| s.at.as_mut()) { for k in 0..2 { p[k] += (was[k] - now[k]) as f64 * s[k]; } }
+        }
+    }
+    /// The area under a square: the chosen one if it is there, as areas of traced tools may overlap.
+    fn owner(&self, q: Square) -> Option<usize> { self.sel.filter(|i| self.d.areas.get(*i).is_some_and(|a| a.cells.contains(&q))).or_else(|| self.d.owner(q)) }
+    /// Where an area that fits its tools goes when it is dragged this far: in the drawer, if it is not too big.
+    fn moved(&self, i: usize, a: Square, b: Square) -> [i64; 4] {
+        let e = ends(&self.d.areas[i].cells);
+        [(e[0] + b.0 - a.0).min(self.d.cols() - e[2]).max(0), (e[1] + b.1 - a.1).min(self.d.rows() - e[3]).max(0), e[2], e[3]]
+    }
+    fn fits(&self, i: usize) -> bool { self.d.areas.get(i).is_some_and(Area::fits) }
     fn start(&mut self, e: [i64; 4], from: Square) {
         self.settle();
         // From the square the drag began on, so that is the part kept if something is in the way.
@@ -348,7 +520,7 @@ impl App {
                 if ui.add_enabled(!self.undo.is_empty() || self.changed.is_some(), quiet("Undo")).on_hover_text("Ctrl+Z").clicked() { self.undo(); }
             });
         });
-        note(ui, if self.sel.is_none() { "Drag over empty squares to make an area. Click an area to choose what goes in it." }
+        note(ui, if self.sel.is_some_and(|i| self.fits(i)) { "Drag this area to move it. It sizes itself to its tools." } else if self.sel.is_none() { "Drag over empty squares to make an area. Click an area to choose what goes in it." }
             else { "Drag from this area, or click an empty square beside it, to add to it. Right-click a square to take it out." }, MUTED);
         ui.add_space(2.0);
         let w = ui.available_width();
@@ -365,11 +537,12 @@ impl App {
         if let (Some(a), Some(b)) = (self.from, to) {
             drag = Some((a, span(a, b)));
             if released {
-                match (self.d.owner(a), a == b) {
+                match (self.owner(a), a == b) {
                     (Some(i), true) => self.sel = if self.sel == Some(i) { None } else { Some(i) },
+                    (Some(i), false) if self.fits(i) => { self.settle(); self.sel = Some(i); self.d.areas[i].cells = block(self.moved(i, a, b)).collect(); }
                     (Some(i), false) => { self.sel = Some(i); self.grow(i, span(a, b)); }
                     // An empty square beside the chosen area joins it.
-                    (None, true) => match self.sel.filter(|i| self.d.areas[*i].cells.iter().any(|q| touching(*q, a))) {
+                    (None, true) => match self.sel.filter(|i| !self.fits(*i) && self.d.areas[*i].cells.iter().any(|q| touching(*q, a))) {
                         Some(i) => self.grow(i, span(a, a)),
                         None => self.start(span(a, a), a),
                     },
@@ -380,7 +553,7 @@ impl App {
         }
         if released || !held { self.from = None; }
         if let (true, true, Some(q)) = (right, r.contains_pointer(), to) {
-            if let Some(i) = self.d.owner(q) {
+            if let Some(i) = self.owner(q).filter(|i| !self.fits(*i)) {
                 let mut c = self.d.areas[i].cells.clone();
                 c.retain(|x| *x != q);
                 // The biggest part stays if this cuts it in two.
@@ -393,7 +566,7 @@ impl App {
                 self.sel = Some(i);
                 if best.is_empty() { self.remove(i); } else {
                     self.settle();
-                    self.d.areas[i].cells = best; }
+                    self.reshape(i, best); }
             }
         }
         // Tab moves between areas; Enter or Space chooses one.
@@ -413,11 +586,17 @@ impl App {
         let pt = ui.painter();
         pt.rect_filled(rect, 8.0, BOARD);
         let hot = r.hover_pos().filter(|_| drag.is_none()).and_then(|x| board.at(x, 0.0));
+        // An area being moved shows where it would go.
+        let going = drag.and_then(|(a, _)| Some((self.owner(a).filter(|i| self.fits(*i))?, a, to?))).map(|(i, a, b)| self.moved(i, a, b));
+        if going.is_some() { drag = None; }
         for q in block([0, 0, nc, nr]).filter(|q| self.d.owner(*q).is_none()) {
             let lit = hot == Some(q) || drag.is_some_and(|(_, e)| (e[0]..e[0] + e[2]).contains(&q.0) && (e[1]..e[1] + e[3]).contains(&q.1));
             board.paint(pt, &[q], if lit { HOT } else { EMPTY });
         }
-        for (i, a) in self.d.areas.iter().enumerate() {
+        // The chosen one last, so that it is on top.
+        let order: Vec<usize> = (0..self.d.areas.len()).filter(|i| self.sel != Some(*i)).chain(self.sel).collect();
+        for i in order {
+            let a = &self.d.areas[i];
             let cells = self.d.live(a);
             if cells.is_empty() { continue; }
             let on = self.sel == Some(i);
@@ -440,6 +619,13 @@ impl App {
             }
             if ring == Some(i) { pt.rect_stroke(box_, 4.0, Stroke::new(2.0, INK), StrokeKind::Outside); }
         }
+        // Squares that two areas want.
+        let mut seen = std::collections::HashSet::new();
+        for q in self.d.areas.iter().flat_map(|a| self.d.live(a)) { if !seen.insert(q) { pt.rect_filled(board.square(q), 2.0, DANGER.gamma_multiply(0.45)); } }
+        if let Some(e) = going {
+            let r = board.square((e[0], e[1])).union(board.square((e[0] + e[2] - 1, e[1] + e[3] - 1)));
+            pt.with_clip_rect(rect.expand(2.0)).rect(r, 4.0, ACCENT.gamma_multiply(0.2), Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+        }
         side(ui, "Front");
     }
     fn title(&self, i: usize) -> String {
@@ -448,15 +634,16 @@ impl App {
             What::Bin(b) if !b.label.trim().is_empty() => b.label.trim().into(),
             What::Long(l) => if l.pliers { "Pliers" } else { "Screwdrivers" }.into(),
             What::Bits(b) => ["Bits", "Drills", "Hex keys"][b.kind].into(),
+            What::Traced(t) if t.tools.len() == 1 && !t.tools[0].name.trim().is_empty() => t.tools[0].name.trim().into(),
             What::Sockets(s) => format!("Sockets {}", sizes::DRIVES[s.drive]),
             _ => w.name().into(),
         }
     }
 
     // ------------------------------------------------- what an area holds ---
-    fn contents(&mut self, ui: &mut Ui) {
+    fn contents(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         let Some(i) = self.sel.filter(|i| *i < self.d.areas.len()) else { return };
-        let cells = self.d.live(&self.d.areas[i]);
+        let cells = self.d.whole(&self.d.areas[i]);
         let e = ends(&cells);
         let room = self.d.room(e);
         let news = self.news(i).cloned();
@@ -478,6 +665,8 @@ impl App {
             ui.add_space(4.0);
             egui::Frame::new().fill(DANGER_BG).stroke(Stroke::new(1.0, DANGER_LINE)).corner_radius(8).inner_margin(9).show(ui, |ui| { ui.set_width(ui.available_width()); note(ui, w, DANGER); });
         }
+        let (mut ask, mut snap, mut add) = (false, false, None);
+        let ground = Drawer { areas: vec![], ..self.d.clone() };
         ui.push_id(("area", i, kind), |ui| match &mut self.d.areas[i].what {
             What::Bin(b) => {
                 ui.add_space(5.0);
@@ -538,8 +727,92 @@ impl App {
                     if b.kind == 1 { toggle(ui, "Lay them down", "In troughs instead of standing in holes", &mut b.lying); }
                 }
             }
+            What::Traced(t) => {
+                let mut gone = None;
+                let before = t.clone();
+                for (k, s) in t.tools.iter_mut().enumerate() {
+                    let was = s.clone();
+                    ui.push_id(("tool", k), |ui| match tool_row(ui, &mut s.shape, &mut s.turn, self.tool == Some(k), self.editor.is_some(), len, &mut self.hole) {
+                        Row::Gone => gone = Some(k),
+                        Row::Open => { self.tool = if self.tool == Some(k) { None } else { Some(k) }; (self.hole, self.editor) = (None, None); }
+                        Row::Outline => if self.editor.is_none() { self.editor = Some(Editor::new((i, k))); },
+                        Row::Nothing => {}
+                    });
+                    if s.shape != was.shape { self.library.follow(&was, s); }
+                }
+                // Turning one tool, or taking it out, leaves the others where they are.
+                if !t.fit && !cells.is_empty() && (gone.is_some() || t.tools.iter().zip(&before.tools).any(|(a, b)| a.turn != b.turn)) {
+                    let mut was = before;
+                    was.freeze(&ground, e);
+                    for (s, w) in t.tools.iter_mut().zip(was.tools) { s.at = w.at; }
+                }
+                if let Some(k) = gone { t.tools.remove(k); (self.tool, self.hole, self.editor) = (None, None, None); }
+                if !t.tools.is_empty() {
+                    ui.add_space(6.0);
+                    let on = self.arrange.is_some();
+                    if ui.add_enabled(!on && self.editor.is_none(), primary(if on { "Arranging the tools" } else { "Arrange tools" })).on_hover_text("Move and turn them, seen from above").clicked() { self.arrange = Some(Arrange::new(i)); }
+                    if toggle(ui, "Fit area to tools", "The area sizes itself to them. Turn this off to keep its size and move tools by hand.", &mut t.fit) {
+                        if t.fit { for s in &mut t.tools { s.at = None; } }
+                    }
+                    let mut deep = t.deep * 100.0;
+                    number(ui, "Pocket depth, % of the tool's thickness", &mut deep, 20.0..=100.0, 5.0, Unit::Count);
+                    t.deep = (deep / 100.0).clamp(0.2, 1.0);
+                    if t.tools.iter().any(|s| s.holes()) { toggle(ui, "Posts in holes", "Leave posts standing in rings and slots instead of filling them in", &mut t.posts); }
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    head(ui, "Your tools");
+                    ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
+                        if ui.add_enabled(!self.reading, egui::Button::new("From a photo…")).on_hover_text("Tools laid on a sheet of paper or an index card").clicked() { snap = true; }
+                        if ui.add(quiet("Add SVG…")).on_hover_text("A real-size outline, such as Tracefinity's SVG download").clicked() { ask = true; }
+                    });
+                });
+                if self.library.is_empty() { note(ui, "None yet. Take a photo of your tools on Letter paper or an index card, then add it here or drop it on the window. SVG outlines work too.", MUTED); }
+                if t.tools.is_empty() && cells.len() == 1 { note(ui, "This square will grow to fit the tool you add. For a tray to arrange yourself, make a bigger area.", MUTED); }
+                let mut delete = None;
+                for (k, s) in self.library.iter().enumerate() {
+                    ui.push_id(("kept", k), |ui| ui.horizontal(|ui| {
+                        thumb(ui, s, ACCENT);
+                        named(ui, s, len);
+                        ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
+                            let sure = self.doomed == Some(k);
+                            if ui.add(quiet(if sure { "Delete it" } else { "Delete" })).on_hover_text(if sure { "Click again to delete it from your tools for good" } else { "Out of your tools. Drawers that use it keep it." }).clicked() { if sure { delete = Some(k); } else { self.doomed = Some(k); } }
+                            if ui.add(quiet("Add")).on_hover_text("Put it in this area").clicked() { add = Some(s.clone()); }
+                        });
+                    }));
+                }
+                if let Some(k) = delete { self.doomed = None; if let Err(e) = self.library.remove(k) { self.error = Some(format!("That tool could not be deleted: {e}")); } }
+            }
         });
+        if let Some(s) = add { self.doomed = None; self.put(i, vec![s]); }
+        if ask { self.open_tools(frame); }
+        if snap { self.ask_photo(frame); }
     }
+
+    fn open_tools(&mut self, frame: &eframe::Frame) {
+        let ask = rfd::FileDialog::new().set_parent(frame).add_filter("SVG outline", &["svg"]);
+        self.worker.tools(move || ask.pick_files().unwrap_or_default());
+    }
+    fn ask_photo(&mut self, frame: &eframe::Frame) {
+        let ask = rfd::FileDialog::new().set_parent(frame).add_filter("Photo", &PHOTOS);
+        self.reading = true;
+        self.worker.photo(move || ask.pick_file());
+    }
+    pub fn open_photo(&mut self, path: PathBuf) { self.reading = true; self.worker.photo(move || Some(path)); }
+    /// The photo, in place of the 3D view. False if there is none.
+    fn tracing(&mut self, ui: &mut Ui, frame: &eframe::Frame) -> bool {
+        let Some(mut p) = self.photo.take() else { return false };
+        let out = p.show(ui, &self.worker, &mut self.sharper, self.d.inches);
+        self.sheet = p.sheet;
+        match out {
+            Out::Stay => self.photo = Some(p),
+            Out::Another => { self.photo = Some(p); self.ask_photo(frame); }
+            Out::Close => self.dirty = true,
+            Out::Add(new) => { self.take(new); self.dirty = true; }
+        }
+        true
+    }
+    pub fn open_tool(&mut self, path: PathBuf) { self.worker.tools(move || vec![path]); }
 
     // -------------------------------------------------------- the stage ---
     /// Hands the viewer the pieces, the tools and the drawer's floor.
@@ -557,7 +830,69 @@ impl App {
         }
         self.viewer.set(&all);
     }
+    /// The outline editor, in place of the 3D view. False if nothing is being edited.
+    fn outline(&mut self, ui: &mut Ui) -> bool {
+        let Some(mut e) = self.editor.take() else { return false };
+        let loose = self.d.loose;
+        if self.sel != Some(e.of.0) || self.tool != Some(e.of.1) { return false; }
+        let Some(What::Traced(t)) = self.d.areas.get_mut(e.of.0).map(|a| &mut a.what) else { return false };
+        let posts = t.posts;
+        let Some(s) = t.tools.get_mut(e.of.1) else { return false };
+        let was = s.clone();
+        let rect = ui.max_rect();
+        let pocket = crate::traced::pocket(s, posts, loose).to_polygons();
+        e.show(ui, rect, s, &mut self.hole, &pocket, self.d.inches);
+        let mut s = s.clone();
+        let inner = rect.shrink(16.0);
+        let size = ui.data(|d| d.get_temp::<egui::Vec2>(egui::Id::unique(("card", "outline")))).unwrap_or(vec2(560.0, 46.0));
+        let mut done = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        self.card(ui, "outline", Rect::from_min_size(pos2(inner.center().x - size.x / 2.0, inner.bottom() - size.y), size), |me, ui| {
+            match e.buttons(ui, &mut s, !me.undo.is_empty() || me.changed.is_some()) {
+                Press::Undo => { me.undo(); s = was.clone(); e.picked.clear(); }
+                Press::Done => done = true,
+                Press::Nothing => {}
+            }
+        });
+        // Undo has put its own outline in; anything else is this one's.
+        if let Some(What::Traced(t)) = self.d.areas.get_mut(e.of.0).map(|a| &mut a.what) {
+            if let Some(now) = t.tools.get_mut(e.of.1) { if s != was { self.library.follow(&was, &s); *now = s; } }
+        }
+        if done { self.hole = None; self.dirty = true; } else { self.editor = Some(e); }
+        true
+    }
+    /// The area from above, in place of the 3D view. False if nothing is being arranged.
+    fn arranging(&mut self, ui: &mut Ui) -> bool {
+        let Some(mut v) = self.arrange.take() else { return false };
+        let i = v.of;
+        if self.sel != Some(i) { self.dirty = true; return false; }
+        let ground = Drawer { areas: vec![], ..self.d.clone() };
+        let Some(a) = self.d.areas.get(i) else { return false };
+        let cells = self.d.whole(a);
+        let What::Traced(t) = &a.what else { return false };
+        // Nothing to show, or part way through something the panel is about to explain.
+        if t.tools.is_empty() || !is_rect(&cells) || t.tools.iter().any(|s| s.plan().is_empty()) { self.dirty = true; return false; }
+        let mut t: Traced = t.clone();
+        let (e, was, rect) = (ends(&cells), t.clone(), ui.max_rect());
+        let had = self.tool;
+        v.show(ui, rect, &ground, e, &mut t, &mut self.tool);
+        if self.tool != had { self.hole = None; }
+        let inner = rect.shrink(16.0);
+        let size = ui.data(|d| d.get_temp::<egui::Vec2>(egui::Id::unique(("card", "arrange")))).unwrap_or(vec2(620.0, 46.0));
+        let mut done = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut back = false;
+        self.card(ui, "arrange", Rect::from_min_size(pos2(inner.center().x - size.x / 2.0, inner.bottom() - size.y), size), |me, ui| {
+            match v.buttons(ui, &ground, e, &mut t, me.tool, !me.undo.is_empty() || me.changed.is_some()) {
+                Press::Undo => back = true,
+                Press::Done => done = true,
+                Press::Nothing => {}
+            }
+        });
+        if back { self.undo(); } else if t != was { self.d.areas[i].what = What::Traced(t); }
+        if done { self.dirty = true; } else { self.arrange = Some(v); }
+        true
+    }
     fn stage(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        if self.tracing(ui, frame) || self.outline(ui) || self.arranging(ui) { return; }
         let rect = ui.max_rect();
         backdrop(ui, rect);
         let r = ui.interact(rect, ui.scope_id().with("view"), Sense::click_and_drag());
@@ -684,20 +1019,27 @@ impl App {
 }
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
-        self.hear();
         let ctx = ui.ctx().clone();
+        self.hear(&ctx);
         // A layout dropped on the window is opened.
-        if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()).filter(|p| p.is_file())) { self.open_path(p); }
+        if let Some(p) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()).filter(|p| p.is_file())) {
+            let ext = p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+            if PHOTOS.contains(&ext.as_str()) { self.open_photo(p); } else if ext == "svg" { self.open_tool(p); } else { self.open_path(p); }
+        }
         let typing = ctx.egui_wants_keyboard_input();
-        if !typing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) { self.undo(); }
-        if let (false, Some(i), true) = (typing, self.sel, ctx.input(|i| i.key_pressed(egui::Key::Delete))) { if i < self.d.areas.len() { self.remove(i); } }
+        if !typing && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) { if let Some(p) = &mut self.photo { p.undo(); } else { self.undo(); } }
+        if let (false, Some(i), true) = (typing || self.editor.is_some() || self.photo.is_some() || self.arrange.is_some(), self.sel, ctx.input(|i| i.key_pressed(egui::Key::Delete))) { if i < self.d.areas.len() { self.remove(i); } }
         let w = (ui.max_rect().width() * 0.3).clamp(370.0, 460.0);
         egui::Panel::left("options").exact_size(w).resizable(false).frame(egui::Frame::new().fill(PANEL)).show(ui, |ui| self.panel(ui, frame));
         egui::CentralPanel::no_frame().show(ui, |ui| self.stage(ui, frame));
         self.licence_window(&ctx);
         self.keep_up(&ctx);
     }
-    fn on_exit(&mut self) { self.keep(); }
+    fn on_exit(&mut self) {
+        self.keep();
+        // A download must not run on without the app.
+        if let Some(f) = &self.sharper.fetch { f.stop.store(true, std::sync::atomic::Ordering::Relaxed); std::thread::sleep(Duration::from_millis(400)); }
+    }
 }
 pub fn icon() -> egui::IconData {
     let i = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("built-in icon").into_rgba8();

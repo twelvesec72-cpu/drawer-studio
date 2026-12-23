@@ -28,6 +28,7 @@ fn about(w: &What) -> String {
         What::Wrenches(w) => format!("wrenches{}", if w.inch { "-inch" } else { "-mm" }),
         What::Long(l) => if l.pliers { "pliers" } else { "screwdrivers" }.into(),
         What::Bits(b) => ["bits", "drills", "hex-keys"][b.kind].into(),
+        What::Traced(t) => match t.tools.as_slice() { [one] => ["traced", &slug(&one.name)].join("-"), _ => "traced-tools".into() },
     }.trim_end_matches('-').to_string()
 }
 /// Every different piece of these areas.
@@ -156,6 +157,9 @@ pub fn tests(d: &Drawer) -> Vec<(&'static str, Make)> {
     let small = Drawer { w: 60.0 + 2.0 * d.edge - d.gap, d: 45.0 + 2.0 * d.edge - d.gap, square: 80.0, h: 28.0, bin_h: 28.0, ..d.clone() };
     let made = bin::make(&Drawer { magnets: false, ..small.clone() }, &small.live(&area(1, 1, What::Bits(Bits::default()))), &Bin { label: "Bolts".into(), ..Default::default() });
     out.extend(made.pieces.into_iter().map(|p| ("labelled bin", p.make)));
+    // The first of your own tools that fits the bed.
+    let own = d.areas.iter().filter_map(|a| if let What::Traced(t) = &a.what { Some(&t.tools) } else { None }).flatten();
+    out.extend(own.map(|s| crate::traced::frame(s, d.loose)).find(|b| d.fits_bed(b.w, b.d)).map(|b| ("tool outline", Make::Block(b))));
     out
 }
 pub fn test_prints(d: &Drawer) -> Result<(String, Vec<u8>), String> {
@@ -167,7 +171,9 @@ dovetail a, b  Lower b onto a: the tabs should drop in and hold.\r\n\
 labelled bin   The label should be easy to read and the ledge clean underneath.\r\n\r\n\
 Too tight: raise Looseness under Fit. Too loose: lower it.\r\n", d.fine(d.loose));
     let text = if d.magnets { format!("{text}\r\nmagnet pocket  The magnet should drop in at the pause and be sealed in after it.\r\n{}\r\n", pause(d).join("\r\n")) } else { text };
+    let all = tests(d);
+    let text = if all.iter().any(|t| t.0 == "tool outline") { format!("{text}\r\ntool outline   Your traced tool should drop through this thin frame. If it does not,\r\n               measure the tool and type its length in, or raise Looseness.\r\n") } else { text };
     let mut files = vec![("READ ME.txt".to_string(), text.into_bytes())];
-    for (name, m) in tests(d) { files.push((format!("test - {name}.stl"), stl_of(&m)?)); }
+    for (name, m) in all { files.push((format!("test - {name}.stl"), stl_of(&m)?)); }
     Ok(("drawer_test_prints.zip".into(), zip(files)?))
 }

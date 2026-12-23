@@ -1,5 +1,5 @@
 //! The drawer, the areas drawn on it, and the pieces they are printed as.
-use crate::{bin, bits, long_tools, sockets, wrenches};
+use crate::{bin, bits, long_tools, sockets, traced, wrenches};
 use crate::shape::{Block, Magnet};
 use case_studio::tray::{touching, Shape, Square};
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,10 @@ pub struct Drawer {
 }
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Area { pub cells: Vec<Square>, pub what: What }
+impl Area {
+    /// Sized by the tools in it, wherever that takes it.
+    pub fn fits(&self) -> bool { matches!(&self.what, What::Traced(t) if t.fit && !t.tools.is_empty()) }
+}
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub enum What {
@@ -34,14 +38,15 @@ pub enum What {
     Wrenches(wrenches::Wrenches),
     Long(long_tools::Long),
     Bits(bits::Bits),
+    Traced(traced::Traced),
 }
 impl What {
-    pub const NAMES: [&'static str; 5] = ["Bin", "Sockets", "Wrenches", "Long tools", "Bits and keys"];
+    pub const NAMES: [&'static str; 6] = ["Bin", "Sockets", "Wrenches", "Long tools", "Bits and keys", "Traced tools"];
     pub fn kind(&self) -> usize {
-        match self { What::Bin(_) => 0, What::Sockets(_) => 1, What::Wrenches(_) => 2, What::Long(_) => 3, What::Bits(_) => 4 }
+        match self { What::Bin(_) => 0, What::Sockets(_) => 1, What::Wrenches(_) => 2, What::Long(_) => 3, What::Bits(_) => 4, What::Traced(_) => 5 }
     }
     pub fn new(kind: usize) -> Self {
-        match kind { 1 => What::Sockets(Default::default()), 2 => What::Wrenches(Default::default()), 3 => What::Long(Default::default()), 4 => What::Bits(Default::default()), _ => What::Bin(Default::default()) }
+        match kind { 1 => What::Sockets(Default::default()), 2 => What::Wrenches(Default::default()), 3 => What::Long(Default::default()), 4 => What::Bits(Default::default()), 5 => What::Traced(Default::default()), _ => What::Bin(Default::default()) }
     }
     pub fn name(&self) -> &'static str { Self::NAMES[self.kind()] }
 }
@@ -79,6 +84,8 @@ pub fn ends(c: &[Square]) -> [i64; 4] {
     let ((a, b), (e, f)) = (r(|q| q.0), r(|q| q.1));
     [a, e, b - a + 1, f - e + 1]
 }
+/// The squares of a rectangle, front row first.
+pub fn block(e: [i64; 4]) -> impl Iterator<Item = Square> { (e[1]..e[1] + e[3]).flat_map(move |r| (e[0]..e[0] + e[2]).map(move |c| (c, r))) }
 pub fn is_rect(c: &[Square]) -> bool { let e = ends(c); e[2] * e[3] == c.len() as i64 }
 /// Squares that hang together with the first.
 pub fn connected(c: &[Square]) -> Shape {
@@ -174,9 +181,29 @@ impl Drawer {
         let (c, r) = (self.cols(), self.rows());
         connected(&a.cells.iter().copied().filter(|q| (0..c).contains(&q.0) && (0..r).contains(&q.1)).collect::<Vec<_>>())
     }
+    /// The squares an area is made for. One that fits its tools stays whole, even past the drawer's edge.
+    pub fn whole(&self, a: &Area) -> Shape { if a.fits() { a.cells.clone() } else { self.live(a) } }
+    /// Sizes the areas that fit their tools. The front left square stays where it is.
+    pub fn refit(&mut self) {
+        for i in 0..self.areas.len() {
+            let What::Traced(t) = &self.areas[i].what else { continue };
+            if !t.fit { continue; }
+            let Some([w, d]) = t.squares(self) else { continue };
+            let e = ends(&self.areas[i].cells);
+            if [w, d] != [e[2], e[3]] || !is_rect(&self.areas[i].cells) { self.areas[i].cells = block([e[0], e[1], w, d]).collect(); }
+        }
+    }
+    /// An area that runs into another one, or past the edge of the drawer.
+    fn astray(&self, a: &Area) -> Option<String> {
+        let out = a.fits() && self.live(a).len() < a.cells.len();
+        // It meets itself, too.
+        let over = self.areas.iter().filter(|b| b.cells.iter().any(|q| a.cells.contains(q))).count() > 1;
+        let what = match (out, over) { (true, true) => "past the drawer's edge and into another area", (true, false) => "past the drawer's edge", (false, true) => "into another area", _ => return None };
+        Some(if a.fits() { format!("This area runs {what}. Drag it on the plan to move it, or turn the tool.") } else { format!("This area runs {what}.") })
+    }
     /// The pieces an area is printed as.
     pub fn make(&self, a: &Area) -> Made {
-        let cells = self.live(a);
+        let cells = self.whole(a);
         if cells.is_empty() { return Made { pieces: vec![], warn: Some("This area is outside the drawer now.".into()) }; }
         if a.what.kind() != 0 && !is_rect(&cells) { return Made { pieces: vec![], warn: Some("Tool holders need a rectangle. Bins can be any shape.".into()) }; }
         let e = ends(&cells);
@@ -186,10 +213,12 @@ impl Drawer {
             What::Wrenches(w) => wrenches::make(self, e, w),
             What::Long(l) => long_tools::make(self, e, l),
             What::Bits(b) => bits::make(self, e, b),
+            What::Traced(t) => traced::make(self, e, t),
         };
         if self.magnets && m.warn.is_none() && m.pieces.iter().any(|p| p.make.magnets().is_empty()) {
             m.warn = Some("A piece here is too small for this magnet, so it has none.".into());
         }
+        if let Some(w) = self.astray(a) { m.warn = Some(match m.warn { Some(x) => format!("{w} {x}"), None => w }); }
         let top = m.pieces.iter().map(|p| p.top).fold(0.0, f64::max);
         if top > self.h + 0.01 {
             let tip = match &a.what {
@@ -197,6 +226,7 @@ impl Drawer {
                 What::Wrenches(w) if !w.flat => " Turn on “Lay them flat”.",
                 What::Long(l) if l.pliers && !l.flat => " Turn on “Lay them flat”.",
                 What::Bits(b) if b.kind == 1 && !b.lying => " Turn on “Lay them down”.",
+                What::Traced(_) => " Leave out the thickest.",
                 _ => " Leave out the biggest.",
             };
             m.warn = Some(format!("Too tall: this needs {} and the drawer is {} high.{tip}", self.long(if self.inches { top } else { top.ceil() }), self.long(self.h)));
@@ -217,7 +247,10 @@ impl Drawer {
         self.mag_n = if self.mag_n == 2 { 2 } else { 4 };
         let mut seen: Vec<Square> = Vec::new();
         for a in &mut self.areas {
-            a.cells.retain(|q| (0..200).contains(&q.0) && (0..200).contains(&q.1) && !seen.contains(q) && { seen.push(*q); true });
+            // Areas of traced tools may lie over others, with a warning.
+            let over = a.what.kind() == 5;
+            a.cells.retain(|q| (0..200).contains(&q.0) && (0..200).contains(&q.1) && (over || !seen.contains(q) && { seen.push(*q); true }));
+            if over { a.cells.sort(); a.cells.dedup(); }
             a.cells = connected(&a.cells);
             match &mut a.what {
                 What::Bin(b) => { b.across = b.across.clamp(1, 12); b.deep = b.deep.clamp(1, 12); b.label = b.label.chars().take(200).collect(); }
@@ -225,6 +258,8 @@ impl Drawer {
                 What::Wrenches(_) => {}
                 What::Long(l) => { l.count = l.count.clamp(1, 40); ok(&mut l.length, 60.0, 500.0, 220.0); ok(&mut l.width, 8.0, 120.0, 32.0); ok(&mut l.thick, 2.0, 40.0, 8.0); }
                 What::Bits(b) => { b.kind = b.kind.min(2); b.count = b.count.clamp(1, 400); }
+                What::Traced(t) => { ok(&mut t.deep, 0.2, 1.0, 0.5); t.tools.truncate(60); t.tools.retain_mut(|s| s.shape.tidy());
+                    for s in &mut t.tools { s.face(s.turn); s.at = s.at.filter(|p| p.iter().all(|v| v.is_finite())).map(|p| p.map(|v| v.clamp(-2000.0, 2000.0))); } }
             }
         }
         self.areas.retain(|a| !a.cells.is_empty());
